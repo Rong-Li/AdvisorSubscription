@@ -2,10 +2,18 @@
 
 import calendar
 from collections import defaultdict
-from datetime import date, timezone
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-from advisor_subscription.advisors.expense_report.dates import same_month_last_year, trailing_month_keys
-from advisor_subscription.advisors.expense_report.mongo_ro import CadExpense, CashStatus, ScheduleRecord
+from advisor_subscription.advisors.expense_report.dates import (
+    month_utc_bounds,
+    quarter_closing_window_utc,
+    same_month_last_year,
+    trailing_month_keys,
+    year_start_baseline_window_utc,
+)
+from advisor_subscription.advisors.expense_report.mongo_ro import BalanceSnapshot, CadExpense, CashStatus, ScheduleRecord
 
 REGULAR_EARNING_CATEGORIES = frozenset({'Salary'})
 WINDFALL_EARNING_CATEGORIES = frozenset({'Tax Return', 'Cash Back'})
@@ -37,6 +45,17 @@ _DUPLICATE_WINDOW_SECONDS = 48 * 3600
 _STALE_CASH_MAX_DAYS = 60
 _NOTABLE_MIN_DELTA_CAD = 50.0
 _NOTABLE_MIN_DELTA_PCT = 20.0
+_EXPENSE_TTL_DAYS = 730
+_MISSED_QUARTER_MAX_DAYS = 105
+_RECONCILIATION_TOLERANCE_PCT = 0.02
+_QUARTER_END_MONTHS = frozenset({3, 6, 9, 12})
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Normalize a datetime to timezone-aware UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _parse_year_month(month: str) -> tuple[int, int]:
@@ -71,10 +90,8 @@ def _is_notable_delta(delta_cad: float | None, delta_pct: float | None) -> bool:
     return delta_pct is None or abs(delta_pct) >= _NOTABLE_MIN_DELTA_PCT
 
 
-def compute_monthly_overview(month: str, expenses: list[CadExpense]) -> dict:
-    """Compute deterministic monthly CAD totals, fixed/discretionary split, and savings rate."""
-    _parse_year_month(month)
-
+def _aggregate_expense_flows(expenses: list[CadExpense]) -> dict:
+    """Aggregate signed CAD earnings, living spending, investment, and raw debit/credit sums."""
     regular_earnings = 0.0
     windfall_earnings = 0.0
     net_living_spending = 0.0
@@ -109,6 +126,36 @@ def compute_monthly_overview(month: str, expenses: list[CadExpense]) -> dict:
                 fixed_spending += signed
             else:
                 discretionary_spending += signed
+
+    return {
+        'regular_earnings': regular_earnings,
+        'windfall_earnings': windfall_earnings,
+        'net_living_spending': net_living_spending,
+        'net_investment': net_investment,
+        'fixed_spending': fixed_spending,
+        'discretionary_spending': discretionary_spending,
+        'total_debits': total_debits,
+        'total_credits': total_credits,
+        'living_totals': living_totals,
+        'earning_totals': earning_totals,
+    }
+
+
+def compute_monthly_overview(month: str, expenses: list[CadExpense]) -> dict:
+    """Compute deterministic monthly CAD totals, fixed/discretionary split, and savings rate."""
+    _parse_year_month(month)
+    flows = _aggregate_expense_flows(expenses)
+
+    regular_earnings = flows['regular_earnings']
+    windfall_earnings = flows['windfall_earnings']
+    net_living_spending = flows['net_living_spending']
+    net_investment = flows['net_investment']
+    fixed_spending = flows['fixed_spending']
+    discretionary_spending = flows['discretionary_spending']
+    total_debits = flows['total_debits']
+    total_credits = flows['total_credits']
+    living_totals = flows['living_totals']
+    earning_totals = flows['earning_totals']
 
     net_earnings = regular_earnings + windfall_earnings
     net_cash_saved = net_earnings - net_living_spending
@@ -394,4 +441,187 @@ def audit_logging_and_hygiene(
             'recent_transaction_count': cash.recent_transaction_count,
             'days_since_update': cash_days_stale,
         },
+    }
+
+
+def _pick_closest_snapshot(snapshots: list[BalanceSnapshot], target_utc: datetime) -> BalanceSnapshot | None:
+    """Return the snapshot closest in time to target_utc, tie-breaking on the latest timestamp."""
+    if not snapshots:
+        return None
+    return min(
+        snapshots,
+        key=lambda snap: (
+            abs((_ensure_utc(snap.record_time) - target_utc).total_seconds()),
+            -_ensure_utc(snap.record_time).timestamp(),
+        ),
+    )
+
+
+def _closing_window_for_month(month: str, tz_name: str) -> tuple[datetime, datetime, datetime]:
+    """Return fixed closing-balance UTC window and target end UTC for month (or quarter)."""
+    year, month_num = _parse_year_month(month)
+    if month_num in _QUARTER_END_MONTHS:
+        return quarter_closing_window_utc(month, tz_name)
+    tz = ZoneInfo(tz_name)
+    last_day = calendar.monthrange(year, month_num)[1]
+    end_date = date(year, month_num, last_day)
+    window_start_utc = datetime.combine(end_date - timedelta(days=2), time(0, 0, 0), tzinfo=tz).astimezone(timezone.utc)
+    window_end_utc = datetime.combine(end_date + timedelta(days=1), time(10, 0, 0), tzinfo=tz).astimezone(timezone.utc)
+    target_end_utc = datetime.combine(end_date, time(23, 59, 59), tzinfo=tz).astimezone(timezone.utc)
+    return window_start_utc, window_end_utc, target_end_utc
+
+
+def compute_quarterly_reconciliation(
+    quarter_end_month: str,
+    balances: list[BalanceSnapshot],
+    fetch_expenses_fn: Callable[[datetime, datetime], list[CadExpense]],
+    tz_name: str = 'America/Toronto',
+) -> dict:
+    """Reconcile a quarter-end CAD balance snapshot against the most recent prior snapshot."""
+    window_start_utc, window_end_utc, target_quarter_end_utc = quarter_closing_window_utc(quarter_end_month, tz_name)
+    closing_candidates = [snap for snap in balances if window_start_utc <= _ensure_utc(snap.record_time) <= window_end_utc]
+    closing = _pick_closest_snapshot(closing_candidates, target_quarter_end_utc)
+    if closing is None:
+        return {
+            'quarter_end_month': quarter_end_month,
+            'balance_found': False,
+            'baseline_found': False,
+            'window_start_utc': window_start_utc.isoformat(),
+            'window_end_utc': window_end_utc.isoformat(),
+        }
+
+    closing_utc = _ensure_utc(closing.record_time)
+    prior_candidates = [
+        snap
+        for snap in balances
+        if _ensure_utc(snap.record_time) < closing_utc and (closing_utc - _ensure_utc(snap.record_time)) <= timedelta(days=_EXPENSE_TTL_DAYS)
+    ]
+    if not prior_candidates:
+        return {
+            'quarter_end_month': quarter_end_month,
+            'balance_found': True,
+            'baseline_found': False,
+            'closing_cad_balance': round(closing.cad_balance, 2),
+            'closing_record_time_utc': closing_utc.isoformat(),
+            'closing_note': closing.note,
+            'missed_prior_quarter': False,
+            'expected_cad_balance': None,
+            'cad_difference': None,
+            'within_2pct_tolerance': None,
+        }
+
+    prev = max(prior_candidates, key=lambda snap: _ensure_utc(snap.record_time))
+    prev_utc = _ensure_utc(prev.record_time)
+    span = closing_utc - prev_utc
+    missed_prior_quarter = span > timedelta(days=_MISSED_QUARTER_MAX_DAYS)
+
+    expenses = fetch_expenses_fn(prev_utc, closing_utc)
+    flows = _aggregate_expense_flows(expenses)
+    cad_total_credits = flows['total_credits']
+    cad_total_debits = flows['total_debits']
+
+    raw_expected = prev.cad_balance + cad_total_credits - cad_total_debits
+    expected_cad_balance = round(raw_expected, 2)
+    cad_difference = round(closing.cad_balance - raw_expected, 2)
+    within_2pct_tolerance = abs(cad_difference) / max(abs(expected_cad_balance), 1.0) <= _RECONCILIATION_TOLERANCE_PCT
+
+    flipped_earnings = sum(1 for exp in expenses if exp.category in EARNING_CATEGORIES and exp.transaction_type == 'Debit')
+    suspected_duplicates = len(_detect_duplicates(expenses))
+
+    return {
+        'quarter_end_month': quarter_end_month,
+        'balance_found': True,
+        'baseline_found': True,
+        'closing_cad_balance': round(closing.cad_balance, 2),
+        'closing_record_time_utc': closing_utc.isoformat(),
+        'closing_note': closing.note,
+        'prior_cad_balance': round(prev.cad_balance, 2),
+        'prior_record_time_utc': prev_utc.isoformat(),
+        'prior_note': prev.note,
+        'span_days': round(span.total_seconds() / 86400.0, 2),
+        'missed_prior_quarter': missed_prior_quarter,
+        'transaction_count': len(expenses),
+        'cad_total_credits': round(cad_total_credits, 2),
+        'cad_total_debits': round(cad_total_debits, 2),
+        'expected_cad_balance': expected_cad_balance,
+        'cad_difference': cad_difference,
+        'within_2pct_tolerance': within_2pct_tolerance,
+        'flipped_earning_debit_count': flipped_earnings,
+        'suspected_duplicate_count': suspected_duplicates,
+    }
+
+
+def compute_annual_savings_goal(
+    as_of_month: str,
+    ytd_expenses: list[CadExpense],
+    balances: list[BalanceSnapshot],
+    annual_goal_cad: float = 50000.0,
+    tz_name: str = 'America/Toronto',
+) -> dict:
+    """Compute YTD progress toward the annual CAD savings goal using bank delta or transaction fallback."""
+    year, month_num = _parse_year_month(as_of_month)
+    flows = _aggregate_expense_flows(ytd_expenses)
+
+    ytd_regular_earnings = flows['regular_earnings']
+    ytd_windfall_earnings = flows['windfall_earnings']
+    ytd_net_earnings = ytd_regular_earnings + ytd_windfall_earnings
+    ytd_net_living_spending = flows['net_living_spending']
+    ytd_net_investment = flows['net_investment']
+    transaction_implied_savings = round(ytd_net_earnings - ytd_net_living_spending, 2)
+
+    win_start, win_end, target_end = _closing_window_for_month(as_of_month, tz_name)
+    closing_candidates = [snap for snap in balances if win_start <= _ensure_utc(snap.record_time) <= win_end]
+    closing = _pick_closest_snapshot(closing_candidates, target_end)
+
+    dec29_utc, jan5_end_utc, jan1_midnight_utc = year_start_baseline_window_utc(year, tz_name)
+    baseline_candidates = [snap for snap in balances if dec29_utc <= _ensure_utc(snap.record_time) <= jan5_end_utc]
+    baseline = _pick_closest_snapshot(baseline_candidates, jan1_midnight_utc)
+    baseline_in_jan1_window = baseline is not None
+
+    if baseline is None:
+        _, as_of_end_utc = month_utc_bounds(as_of_month, tz_name)
+        upper_bound = _ensure_utc(closing.record_time) if closing is not None else as_of_end_utc
+        in_year_candidates = [snap for snap in balances if jan1_midnight_utc <= _ensure_utc(snap.record_time) < upper_bound]
+        if in_year_candidates:
+            baseline = min(in_year_candidates, key=lambda snap: _ensure_utc(snap.record_time))
+
+    if closing is not None and baseline is not None and _ensure_utc(baseline.record_time) < _ensure_utc(closing.record_time):
+        used_transaction_fallback = False
+        cad_balance_delta: float | None = round(closing.cad_balance - baseline.cad_balance, 2)
+        ytd_total_saved_cad = round(ytd_net_investment + cad_balance_delta, 2)
+    else:
+        used_transaction_fallback = True
+        cad_balance_delta = None
+        ytd_total_saved_cad = transaction_implied_savings
+
+    months_remaining = 12 - month_num
+    remaining_to_goal = round(max(annual_goal_cad - ytd_total_saved_cad, 0.0), 2)
+    goal_progress_pct = round((ytd_total_saved_cad / annual_goal_cad) * 100.0, 2) if annual_goal_cad > 0.0 else None
+    required_monthly_run_rate = round(remaining_to_goal / months_remaining, 2) if months_remaining > 0 else None
+
+    return {
+        'as_of_month': as_of_month,
+        'year': year,
+        'annual_goal_cad': round(annual_goal_cad, 2),
+        'used_transaction_fallback': used_transaction_fallback,
+        'ytd_regular_earnings_cad': round(ytd_regular_earnings, 2),
+        'windfall_earnings_cad': round(ytd_windfall_earnings, 2),
+        'ytd_net_earnings_cad': round(ytd_net_earnings, 2),
+        'ytd_net_living_spending_cad': round(ytd_net_living_spending, 2),
+        'ytd_net_investment_cad': round(ytd_net_investment, 2),
+        'cad_balance_delta': cad_balance_delta,
+        'ytd_total_saved_cad': ytd_total_saved_cad,
+        'core_savings_cad': round(ytd_total_saved_cad - ytd_windfall_earnings, 2),
+        'transaction_implied_savings_cad': transaction_implied_savings,
+        'goal_progress_pct': goal_progress_pct,
+        'goal_met': ytd_total_saved_cad >= annual_goal_cad,
+        'remaining_to_goal_cad': remaining_to_goal,
+        'months_elapsed': month_num,
+        'months_remaining': months_remaining,
+        'required_monthly_run_rate_cad': required_monthly_run_rate,
+        'baseline_in_jan1_window': baseline_in_jan1_window,
+        'baseline_cad_balance': round(baseline.cad_balance, 2) if baseline is not None else None,
+        'baseline_record_time_utc': _ensure_utc(baseline.record_time).isoformat() if baseline is not None else None,
+        'closing_cad_balance': round(closing.cad_balance, 2) if closing is not None else None,
+        'closing_record_time_utc': _ensure_utc(closing.record_time).isoformat() if closing is not None else None,
     }
