@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.DS_Store
+
+# Virtual environments
+.venv/
+
+# Caches & coverage
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment & local preview outputs
+.env
+.env.*
+preview_output/
+
+# IDE
+.idea/
+.vscode/
