@@ -1,0 +1,143 @@
+from datetime import date, datetime, timezone
+
+from advisor_subscription.advisors.expense_report.calculators import (
+    audit_logging_and_hygiene,
+    compute_category_comparisons,
+    compute_monthly_overview,
+    expected_schedule_occurrences,
+)
+from advisor_subscription.advisors.expense_report.mongo_ro import CadExpense, CashStatus, ScheduleRecord
+
+
+def _exp(amount: float, category: str, txn_type: str = 'Debit', day: int = 10, recurring: bool = False, merchant: str | None = None) -> CadExpense:
+    return CadExpense(
+        amount=amount,
+        category=category,
+        transaction_type=txn_type,
+        created_at=datetime(2026, 3, day, 15, 0, tzinfo=timezone.utc),
+        merchant=merchant,
+        description=None,
+        recurring_payment=recurring,
+    )
+
+
+def test_monthly_overview_separates_investment_windfalls_and_fixed_vs_discretionary():
+    expenses = [
+        _exp(6000.0, 'Salary', 'Credit', day=15),
+        _exp(500.0, 'Tax Return', 'Credit', day=20),
+        _exp(2000.0, 'Housing', 'Debit', day=1, recurring=True),
+        _exp(400.0, 'Dine Out', 'Debit', day=12, recurring=False),
+        _exp(1500.0, 'Investment', 'Debit', day=25, recurring=False),
+    ]
+    res = compute_monthly_overview('2026-03', expenses)
+    assert res['regular_earnings_cad'] == 6000.0
+    assert res['windfall_earnings_cad'] == 500.0
+    assert res['net_earnings_cad'] == 6500.0
+    assert res['net_living_spending_cad'] == 2400.0
+    assert res['net_investment_cad'] == 1500.0
+    assert res['fixed_spending_cad'] == 2000.0
+    assert res['discretionary_spending_cad'] == 400.0
+    assert res['net_cash_saved_cad'] == 4100.0
+    assert round(res['net_savings_rate'], 4) == round(4100.0 / 6500.0, 4)
+
+
+def test_monthly_overview_zero_earnings_and_net_refund_category():
+    expenses = [_exp(300.0, 'Groceries', 'Debit'), _exp(500.0, 'Travel', 'Credit')]
+    res = compute_monthly_overview('2026-03', expenses)
+    assert res['net_earnings_cad'] == 0.0
+    assert res['net_savings_rate'] is None
+    assert res['net_living_spending_cad'] == -200.0
+
+
+def test_audit_biweekly_salary_does_not_false_alarm_on_4_paychecks_or_double_flag_flipped_debit():
+    # 3 Credit + 1 flipped Debit = 4 salary entries total -> flag flipped_earning_debit ONLY, NOT missing_expected_salary
+    month_expenses = [
+        _exp(3100.0, 'Salary', 'Credit', day=6, merchant='EmployerA'),
+        _exp(3100.0, 'Salary', 'Credit', day=6, merchant='EmployerB'),  # Same day & amount: must NOT flag duplicate!
+        _exp(3150.0, 'Salary', 'Credit', day=20, merchant='EmployerA'),
+        _exp(3100.0, 'Salary', 'Debit', day=20, merchant='EmployerB'),  # Flipped!
+        _exp(65.0, 'Dine Out', 'Debit', day=10, merchant='SushiA'),
+        _exp(65.0, 'Dine Out', 'Debit', day=11, merchant='SushiB'),  # Different merchant -> NOT duplicate
+        _exp(65.0, 'Dine Out', 'Debit', day=11, merchant='SushiA'),  # Same merchant within 48h -> duplicate!
+    ]
+    schedules = [
+        ScheduleRecord('Internet', 80.0, 'Debit', 'Utilities', 'Bell', 'Monthly', [5], datetime(2026, 1, 1, tzinfo=timezone.utc), None),
+        ScheduleRecord('Gym', 50.0, 'Debit', 'Entertainment', 'GoodLife', 'Biweekly', None, datetime(2026, 3, 2, tzinfo=timezone.utc), None),
+    ]
+    # Mar 2, Mar 16, Mar 30 => 3 expected biweekly occurrences; 0 logged -> missed_payment_schedule
+    assert expected_schedule_occurrences(schedules[1], '2026-03') == 3
+
+    cash = CashStatus(balance=120.0, last_updated_date=date(2025, 12, 1), recent_transaction_count=0)
+    audit = audit_logging_and_hygiene('2026-03', month_expenses, schedules, cash, date(2026, 4, 1))
+    issue_types = {i['type'] for i in audit['issues']}
+    assert 'flipped_earning_debit' in issue_types
+    assert 'missing_expected_salary' not in issue_types
+    assert 'missed_payment_schedule' in issue_types
+    assert 'suspected_duplicate' in issue_types
+    assert 'stale_cash_balance' in issue_types
+
+
+def test_audit_flags_missing_salary_when_under_4_total_entries():
+    month_expenses = [_exp(3100.0, 'Salary', 'Credit', day=6), _exp(3100.0, 'Salary', 'Credit', day=20)]
+    cash = CashStatus(balance=0.0, last_updated_date=None, recent_transaction_count=0)
+    audit = audit_logging_and_hygiene('2026-03', month_expenses, [], cash, date(2026, 4, 1))
+    assert any(i['type'] == 'missing_expected_salary' for i in audit['issues'])
+    assert not any(i['type'] == 'stale_cash_balance' for i in audit['issues'])
+
+
+def test_category_comparisons_computes_mom_yoy_and_6m_average():
+    by_month = {
+        '2026-03': [_exp(600.0, 'Dine Out')],
+        '2026-02': [_exp(400.0, 'Dine Out')],
+        '2026-01': [_exp(300.0, 'Dine Out')],
+        '2025-12': [_exp(300.0, 'Dine Out')],
+        '2025-11': [_exp(300.0, 'Dine Out')],
+        '2025-10': [_exp(200.0, 'Dine Out')],
+        '2025-09': [_exp(300.0, 'Dine Out')],
+        '2025-03': [_exp(250.0, 'Dine Out')],
+    }
+    comp = compute_category_comparisons('2026-03', by_month)
+    dine = comp['categories']['Dine Out']
+    assert dine['current_net_cad'] == 600.0
+    assert dine['mom_delta_cad'] == 200.0
+    assert dine['yoy_delta_cad'] == 350.0
+    assert dine['rolling_6m_avg_cad'] == 300.0
+    assert dine['rolling_6m_delta_cad'] == 300.0
+
+
+def test_expected_schedule_occurrences_weekly_and_bounded_monthly():
+    weekly = ScheduleRecord('Transit', 30.0, 'Debit', 'Transportation', 'Presto', 'Weekly', None, datetime(2026, 3, 1, tzinfo=timezone.utc), None)
+    # Mar 1, 8, 15, 22, 29 => 5 occurrences
+    assert expected_schedule_occurrences(weekly, '2026-03') == 5
+
+    bounded_monthly = ScheduleRecord(
+        'Phone',
+        60.0,
+        'Debit',
+        'Utilities',
+        'Rogers',
+        'Monthly',
+        [5, 20],
+        datetime(2026, 3, 10, tzinfo=timezone.utc),
+        datetime(2026, 3, 25, tzinfo=timezone.utc),
+    )
+    # Only day 20 falls within [Mar 10, Mar 25]
+    assert expected_schedule_occurrences(bounded_monthly, '2026-03') == 1
+
+
+def test_audit_matched_schedule_and_over_48h_not_flagged():
+    month_expenses = [
+        _exp(3100.0, 'Salary', 'Credit', day=1, merchant='EmpA'),
+        _exp(3100.0, 'Salary', 'Credit', day=1, merchant='EmpB'),
+        _exp(3100.0, 'Salary', 'Credit', day=15, merchant='EmpA'),
+        _exp(3100.0, 'Salary', 'Credit', day=15, merchant='EmpB'),
+        _exp(80.0, 'Utilities', 'Debit', day=5, recurring=True, merchant='Bell'),
+        _exp(65.0, 'Dine Out', 'Debit', day=10, merchant='SushiA'),
+        _exp(65.0, 'Dine Out', 'Debit', day=13, merchant='SushiA'),  # 72h apart -> not duplicate
+    ]
+    schedules = [
+        ScheduleRecord('Internet', 80.0, 'Debit', 'Utilities', 'Bell', 'Monthly', [5], datetime(2026, 1, 1, tzinfo=timezone.utc), None),
+    ]
+    cash = CashStatus(balance=120.0, last_updated_date=date(2026, 3, 20), recent_transaction_count=1)
+    audit = audit_logging_and_hygiene('2026-03', month_expenses, schedules, cash, date(2026, 4, 1))
+    assert audit['issues'] == []
