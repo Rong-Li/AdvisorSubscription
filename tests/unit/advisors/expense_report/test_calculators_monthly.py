@@ -141,3 +141,23 @@ def test_audit_matched_schedule_and_over_48h_not_flagged():
     cash = CashStatus(balance=120.0, last_updated_date=date(2026, 3, 20), recent_transaction_count=1)
     audit = audit_logging_and_hygiene('2026-03', month_expenses, schedules, cash, date(2026, 4, 1))
     assert audit['issues'] == []
+
+
+def test_audit_stale_cash_balance_60_day_boundary():
+    as_of = date(2026, 4, 1)
+    salary_entries = [
+        _exp(3100.0, 'Salary', 'Credit', day=1),
+        _exp(3100.0, 'Salary', 'Credit', day=2),
+        _exp(3100.0, 'Salary', 'Credit', day=15),
+        _exp(3100.0, 'Salary', 'Credit', day=16),
+    ]
+
+    exactly_60_days = CashStatus(balance=120.0, last_updated_date=date(2026, 1, 31), recent_transaction_count=0)
+    assert (as_of - date(2026, 1, 31)).days == 60
+    audit_60 = audit_logging_and_hygiene('2026-03', salary_entries, [], exactly_60_days, as_of)
+    assert not any(i['type'] == 'stale_cash_balance' for i in audit_60['issues'])
+
+    at_61_days = CashStatus(balance=120.0, last_updated_date=date(2026, 1, 30), recent_transaction_count=0)
+    assert (as_of - date(2026, 1, 30)).days == 61
+    audit_61 = audit_logging_and_hygiene('2026-03', salary_entries, [], at_61_days, as_of)
+    assert any(i['type'] == 'stale_cash_balance' for i in audit_61['issues'])
