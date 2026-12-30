@@ -57,7 +57,7 @@ def build_quarter_reminder_email(reference_date: date) -> EmailPayload:
     title = f'{quarter_label} Closing Balance Reminder'
 
     markdown_body = (
-        f'Hi both,\n\n'
+        f'Hi Janice,\n\n'
         f'**{quarter_label}** closes on **{q_end_str}** (`America/Toronto`).\n\n'
         f'Please log your closing **CAD bank balance** in **HomeApp** on **{q_end_str}** '
         f'(or by 10:00 AM ET on the following morning).\n\n'

@@ -114,7 +114,7 @@ Standard-tier SSM Parameter Store parameters are **$0/month**.
    - **Memory:** `512 MB`
    - **Timeout:** `10 min 0 sec` (**`600s`**)
    - Click **Save**.
-5. Open **Configuration** → **Runtime settings** → **Edit**:
+5. Open the **Code** tab → scroll down to **Runtime settings** → **Edit**:
    - **Handler:** `advisor_subscription.handler.handler`
    - Click **Save**.
 6. Open **Configuration** → **Environment variables** → **Edit** and add these non-secret variables:
