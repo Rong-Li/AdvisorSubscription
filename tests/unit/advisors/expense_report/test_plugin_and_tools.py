@@ -86,9 +86,15 @@ def test_monthly_report_attaches_h1_csv_and_falls_back_cleanly_on_llm_error(capl
             return m
 
     advisor = ExpenseReportAdvisor(store_factory=lambda _: _mock_store())
-    email = advisor.execute('monthly_report', {'target_month': '2026-06'}, _ctx(llm=_FailingLLM()))
-    assert 'AI analysis temporarily unavailable' in email.text_body
-    assert [a.filename for a in email.attachments] == ['expenses-2026-H1.csv']
+    emails = advisor.execute('monthly_report', {'target_month': '2026-06'}, _ctx(llm=_FailingLLM()))
+    assert isinstance(emails, list) and len(emails) == 2
+    monthly_email, review_email = emails
+    assert 'AI analysis temporarily unavailable' in monthly_email.text_body
+    assert monthly_email.attachments == ()
+    assert 'Q2 Reconciliation' in monthly_email.subject
+    assert 'AI analysis temporarily unavailable' in review_email.text_body
+    assert 'Half-Year Review' in review_email.subject
+    assert [a.filename for a in review_email.attachments] == ['expenses-2026-H1.csv']
     assert any(rec.levelname == 'ERROR' for rec in caplog.records)
     log_text = '\n'.join(rec.getMessage() for rec in caplog.records)
     assert 'FreshCo' not in log_text
@@ -122,9 +128,13 @@ def test_monthly_report_attaches_full_year_csv_for_december():
             return m
 
     advisor = ExpenseReportAdvisor(store_factory=lambda _: _mock_store())
-    email = advisor.execute('monthly_report', {'target_month': '2026-12'}, _ctx(llm=_OkLLM()))
-    assert [a.filename for a in email.attachments] == ['expenses-2026-full-year.csv']
-    assert 'Year-End' in email.subject
+    emails = advisor.execute('monthly_report', {'target_month': '2026-12'}, _ctx(llm=_OkLLM()))
+    assert isinstance(emails, list) and len(emails) == 2
+    monthly_email, review_email = emails
+    assert monthly_email.attachments == ()
+    assert 'Q4 Reconciliation' in monthly_email.subject
+    assert [a.filename for a in review_email.attachments] == ['expenses-2026-full-year.csv']
+    assert 'Year-End Review' in review_email.subject
 
 
 def test_monthly_report_rejects_unknown_job():

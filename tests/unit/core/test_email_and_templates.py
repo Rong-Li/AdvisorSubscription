@@ -8,7 +8,9 @@ import pytest
 from advisor_subscription.advisors.expense_report.mongo_ro import CadExpense
 from advisor_subscription.advisors.expense_report.templates import (
     build_expenses_csv_attachment,
+    build_fallback_period_review_markdown,
     build_fallback_report_markdown,
+    build_period_review_subject,
     build_quarter_reminder_email,
     build_report_subject,
 )
@@ -166,14 +168,18 @@ def test_build_report_subject_formats_modes_and_degraded_flag():
     assert 'March 2026' in q_subj
     assert 'Q1' in q_subj
 
-    h1_subj = build_report_subject('2026-06', ['monthly', 'quarterly_reconciliation', 'half_year_goal'])
-    assert 'June 2026' in h1_subj
-    assert 'Half-Year' in h1_subj
+    h1_subj = build_period_review_subject('2026-06')
+    assert h1_subj == 'HomeApp Half-Year Review — 2026 H1'
 
-    ye_subj = build_report_subject('2026-12', ['monthly', 'quarterly_reconciliation', 'year_end_goal'], degraded=True)
-    assert 'December 2026' in ye_subj
-    assert 'Year-End' in ye_subj
-    assert 'Fallback' in ye_subj or 'Summary' in ye_subj
+    ye_subj = build_period_review_subject('2026-12', degraded=True)
+    assert ye_subj == 'HomeApp Year-End Review — 2026 [Summary Fallback]'
+
+    with pytest.raises(ValueError, match='-06 or -12'):
+        build_period_review_subject('2026-03')
+
+    review_md = build_fallback_period_review_markdown('2026-06', {'annual_goal_cad': 50000.0, 'ytd_total_saved_cad': 26000.0})
+    assert 'Half-Year Savings Goal Review (2026 H1)' in review_md
+    assert '50,000.00' in review_md
 
 
 def test_render_markdown_email_wraps_responsive_inline_css_and_escapes_title():

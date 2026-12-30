@@ -71,23 +71,29 @@ def build_quarter_reminder_email(reference_date: date) -> EmailPayload:
 
 
 def build_report_subject(target_month: str, modes: list[str], degraded: bool = False) -> str:
-    """Build the email subject line for monthly, quarterly, half-year, or year-end briefings."""
+    """Build the email subject line for monthly and quarterly briefings."""
     year, month_num = _parse_month(target_month)
     month_name = calendar.month_name[month_num]
     quarter_num = (month_num - 1) // 3 + 1
 
     base = f'HomeApp Financial Briefing — {month_name} {year}'
-    if 'year_end_goal' in modes:
-        suffix = f' • Q{quarter_num} & Year-End $50K Goal Review'
-    elif 'half_year_goal' in modes:
-        suffix = f' • Q{quarter_num} & Half-Year $50K Goal Review'
-    elif 'quarterly_reconciliation' in modes:
-        suffix = f' • Q{quarter_num} Reconciliation'
-    else:
-        suffix = ''
+    suffix = f' • Q{quarter_num} Reconciliation' if 'quarterly_reconciliation' in modes else ''
 
     degraded_tag = ' [Summary Fallback]' if degraded else ''
     return f'{base}{suffix}{degraded_tag}'
+
+
+def build_period_review_subject(target_month: str, degraded: bool = False) -> str:
+    """Build the email subject line for separate Half-Year (-06) and Year-End (-12) reviews."""
+    year, month_num = _parse_month(target_month)
+    if month_num == 6:
+        base = f'HomeApp Half-Year Review — {year} H1'
+    elif month_num == 12:
+        base = f'HomeApp Year-End Review — {year}'
+    else:
+        raise ValueError(f'Period review is only supported for -06 or -12, got {target_month!r}')
+    degraded_tag = ' [Summary Fallback]' if degraded else ''
+    return f'{base}{degraded_tag}'
 
 
 def _append_reconciliation_section(lines: list[str], reconciliation: dict) -> None:
@@ -99,7 +105,7 @@ def _append_reconciliation_section(lines: list[str], reconciliation: dict) -> No
     if not reconciliation.get('baseline_found'):
         lines.append(
             f'- Closing CAD balance: **{_fmt_cad(reconciliation.get("closing_cad_balance"))}** '
-            '(no prior baseline balance snapshot found within the 24-month window).'
+            '(no prior baseline balance snapshot found within the past 2 quarters / 210 days).'
         )
         return
     if reconciliation.get('missed_prior_quarter'):
@@ -194,6 +200,19 @@ def build_fallback_report_markdown(
     if goal is not None:
         _append_goal_section(lines, goal)
 
+    return '\n'.join(lines) + '\n'
+
+
+def build_fallback_period_review_markdown(target_month: str, goal: dict) -> str:
+    """Render deterministic fallback Markdown for a separate Half-Year (-06) or Year-End (-12) review."""
+    year, month_num = _parse_month(target_month)
+    heading = f'Half-Year Savings Goal Review ({year} H1)' if month_num == 6 else f'Year-End Savings Goal Review ({year})'
+    lines: list[str] = [
+        '> **Notice:** AI analysis temporarily unavailable — this report was generated from deterministic Python calculations.',
+        '',
+        f'# {heading}',
+    ]
+    _append_goal_section(lines, goal)
     return '\n'.join(lines) + '\n'
 
 

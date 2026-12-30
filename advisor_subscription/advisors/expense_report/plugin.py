@@ -16,7 +16,9 @@ from advisor_subscription.advisors.expense_report.dates import _parse_month, mon
 from advisor_subscription.advisors.expense_report.mongo_ro import ReadOnlyMongoStore
 from advisor_subscription.advisors.expense_report.templates import (
     build_expenses_csv_attachment,
+    build_fallback_period_review_markdown,
     build_fallback_report_markdown,
+    build_period_review_subject,
     build_quarter_reminder_email,
     build_report_subject,
 )
@@ -129,6 +131,43 @@ def _build_user_prompt(target_month: str, modes: list[str], settings: AdvisorSet
     )
 
 
+def _build_period_review_prompt(target_month: str, modes: list[str], settings: AdvisorSettings) -> str:
+    """Build a concise user prompt for the standalone Half-Year (-06) or Year-End (-12) review email."""
+    label = 'Half-Year (H1)' if 'half_year_goal' in modes else 'Year-End'
+    return (
+        f'Generate the standalone {label} CAD savings goal review for as-of month {target_month}.\n'
+        f'Active report modes: {", ".join(modes)}.\n'
+        f'Timezone: {settings.timezone}.\n'
+        f'Annual savings goal (CAD): {settings.annual_savings_goal_cad:.2f}.\n'
+        'Call get_annual_savings_goal_progress first (and optionally get_monthly_overview / query_month_transactions for context). '
+        'Focus strictly on YTD progress toward the annual savings goal, core savings vs. windfalls, run-rate coaching, and key takeaways. '
+        'Do not repeat the full monthly spending breakdown or quarterly reconciliation tables, as those are sent in a separate email. '
+        'Cite only exact tool values and format the final response as clean Markdown.'
+    )
+
+
+def _build_fallback_goal_markdown(
+    store: ReadOnlyMongoStore,
+    target_month: str,
+    settings: AdvisorSettings,
+) -> str:
+    """Compute deterministic fallback Markdown for the standalone Half-Year or Year-End review email."""
+    tz_name = settings.timezone
+    year, _ = _parse_month(target_month)
+    ytd_start_utc, _ = month_utc_bounds(f'{year:04d}-01', tz_name)
+    _, end_utc = month_utc_bounds(target_month, tz_name)
+    ytd_expenses = store.fetch_cad_expenses(ytd_start_utc, end_utc)
+    balances = store.fetch_balances()
+    goal = compute_annual_savings_goal(
+        as_of_month=target_month,
+        ytd_expenses=ytd_expenses,
+        balances=balances,
+        annual_goal_cad=settings.annual_savings_goal_cad,
+        tz_name=tz_name,
+    )
+    return build_fallback_period_review_markdown(target_month, goal)
+
+
 class ExpenseReportAdvisor:
     """AdvisorPlugin generating monthly/quarterly/annual CAD briefings and quarter reminders."""
 
@@ -143,8 +182,8 @@ class ExpenseReportAdvisor:
         self._store_factory = store_factory or ReadOnlyMongoStore.from_settings
         self._skill_path = skill_path or _DEFAULT_SKILL_PATH
 
-    def execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload:
-        """Execute either quarter_reminder (zero-LLM) or monthly_report (AI + fallback)."""
+    def execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload | list[EmailPayload]:
+        """Execute either quarter_reminder (zero-LLM) or monthly_report (AI + fallback; 2 emails on -06/-12)."""
         if job == 'quarter_reminder':
             reference_date = ctx.now_utc.astimezone(ZoneInfo(ctx.settings.timezone)).date()
             return build_quarter_reminder_email(reference_date)
@@ -152,16 +191,19 @@ class ExpenseReportAdvisor:
             return self._run_monthly_report(payload, ctx)
         raise ValueError(f'Unsupported job {job!r} for advisor {self.name!r}')
 
-    def _run_monthly_report(self, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload:
-        """Run the AI briefing with bounded tool calling and deterministic fallback on error."""
+    def _run_monthly_report(self, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload | list[EmailPayload]:
+        """Run the AI briefing; on -06/-12 return a separate Half-Year/Year-End review email with CSV."""
         settings = ctx.settings
         target_month = payload.get('target_month') or previous_completed_month(ctx.now_utc, settings.timezone)
         modes = determine_report_modes(target_month)
+        monthly_modes = [mode for mode in modes if mode not in {'half_year_goal', 'year_end_goal'}]
+        period_modes = [mode for mode in modes if mode in {'half_year_goal', 'year_end_goal'}]
         as_of_date = ctx.now_utc.astimezone(ZoneInfo(settings.timezone)).date()
 
         store = self._store_factory(settings)
         degraded = False
         try:
+            skill_markdown = load_skill_markdown(self._skill_path)
             try:
                 if ctx.llm is None:
                     raise RuntimeError('LLM provider is not configured')
@@ -172,8 +214,7 @@ class ExpenseReportAdvisor:
                     expected_min_monthly_paychecks=settings.expected_min_monthly_paychecks,
                     as_of_date=as_of_date,
                 )
-                skill_markdown = load_skill_markdown(self._skill_path)
-                user_prompt = _build_user_prompt(target_month, modes, settings)
+                user_prompt = _build_user_prompt(target_month, monthly_modes, settings)
                 markdown_body = SkillRunner(ctx.llm).run(skill_markdown, user_prompt, tools)
             except Exception as exc:
                 degraded = True
@@ -185,14 +226,52 @@ class ExpenseReportAdvisor:
                     type(exc).__name__,
                     status_code,
                 )
-                markdown_body = _build_fallback_markdown(store, target_month, modes, settings, ctx)
+                markdown_body = _build_fallback_markdown(store, target_month, monthly_modes, settings, ctx)
+
+            subject = build_report_subject(target_month, monthly_modes, degraded=degraded)
+            title = f'HomeApp Financial Briefing — {target_month}'
+            monthly_email = render_markdown_email(subject=subject, title=title, markdown_body=markdown_body)
+
+            if not period_modes:
+                return monthly_email
+
+            review_degraded = False
+            try:
+                if ctx.llm is None:
+                    raise RuntimeError('LLM provider is not configured')
+                review_tools = build_expense_report_tools(
+                    store=store,
+                    tz_name=settings.timezone,
+                    default_goal_cad=settings.annual_savings_goal_cad,
+                    expected_min_monthly_paychecks=settings.expected_min_monthly_paychecks,
+                    as_of_date=as_of_date,
+                )
+                review_prompt = _build_period_review_prompt(target_month, period_modes, settings)
+                review_markdown = SkillRunner(ctx.llm).run(skill_markdown, review_prompt, review_tools)
+            except Exception as exc:
+                review_degraded = True
+                status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                logger.error(
+                    'Advisor LLM run failed advisor=%s job=period_review target_month=%s error_type=%s status_code=%s',
+                    self.name,
+                    target_month,
+                    type(exc).__name__,
+                    status_code,
+                )
+                review_markdown = _build_fallback_goal_markdown(store, target_month, settings)
 
             attachments = _build_period_csv_attachments(store, target_month, settings.timezone)
+            review_subject = build_period_review_subject(target_month, degraded=review_degraded)
+            year, month_num = _parse_month(target_month)
+            review_title = f'HomeApp Half-Year Review — {year} H1' if month_num == 6 else f'HomeApp Year-End Review — {year}'
+            review_email = render_markdown_email(
+                subject=review_subject,
+                title=review_title,
+                markdown_body=review_markdown,
+                attachments=attachments,
+            )
+            return [monthly_email, review_email]
         finally:
             close_fn = getattr(store, 'close', None)
             if callable(close_fn):
                 close_fn()
-
-        subject = build_report_subject(target_month, modes, degraded=degraded)
-        title = f'HomeApp Financial Briefing — {target_month}'
-        return render_markdown_email(subject=subject, title=title, markdown_body=markdown_body, attachments=attachments)

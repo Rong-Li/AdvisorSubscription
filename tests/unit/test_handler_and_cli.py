@@ -162,3 +162,41 @@ def test_cli_preview_skips_llm_for_quarter_reminder(tmp_path: Path):
     assert out_html.read_text(encoding='utf-8') == '<p>Log balance</p>'
     mock_llm_factory.assert_not_called()
     mock_smtp.assert_not_called()
+
+
+def test_lambda_handler_sends_multiple_emails_for_period_review(tmp_path: Path):
+    att = EmailAttachment('expenses-2026-H1.csv', b'date_et,amount_cad\n2026-06-01,10.00\n')
+    monthly = EmailPayload('HomeApp Financial Briefing — June 2026 • Q2 Reconciliation', '<h1>Monthly</h1>', 'Monthly')
+    review = EmailPayload('HomeApp Half-Year Review — 2026 H1', '<h1>H1</h1>', 'H1', attachments=(att,))
+    registry = MagicMock()
+    registry.dispatch.return_value = [monthly, review]
+
+    with (
+        patch('advisor_subscription.handler.get_settings', return_value=_settings()),
+        patch('advisor_subscription.handler.build_default_registry', return_value=registry),
+        patch('advisor_subscription.handler.create_llm_provider', return_value=MagicMock()),
+        patch('advisor_subscription.handler.GmailSMTPSender') as mock_smtp_cls,
+    ):
+        mock_smtp_cls.return_value.send.side_effect = ['<msg-1@gmail.com>', '<msg-2@gmail.com>']
+        res = handler.handler({'advisor': 'expense_report', 'job': 'monthly_report', 'target_month': '2026-06'}, None)
+
+    assert mock_smtp_cls.return_value.send.call_count == 2
+    assert res['statusCode'] == 200
+    assert res['body']['sent'] is True
+    assert len(res['body']['emails']) == 2
+    assert res['body']['emails'][1]['attachments'] == ['expenses-2026-H1.csv']
+
+    out_html = tmp_path / 'h1.html'
+    with (
+        patch('advisor_subscription.cli.get_settings', return_value=_settings()),
+        patch('advisor_subscription.cli.build_default_registry', return_value=registry),
+        patch('advisor_subscription.cli.create_llm_provider', return_value=MagicMock()),
+        patch('advisor_subscription.core.email.smtplib.SMTP_SSL') as mock_smtp,
+    ):
+        code = cli.main(['preview', '--advisor', 'expense_report', '--job', 'monthly_report', '--target-month', '2026-06', '--output', str(out_html)])
+
+    assert code == 0
+    assert out_html.read_text(encoding='utf-8') == '<h1>Monthly</h1>'
+    assert (tmp_path / 'h1-2.html').read_text(encoding='utf-8') == '<h1>H1</h1>'
+    assert (tmp_path / 'expenses-2026-H1.csv').read_bytes() == att.content
+    mock_smtp.assert_not_called()

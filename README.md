@@ -24,6 +24,17 @@ flowchart LR
     CLI --> LOCAL["Local HTML + CSV files<br/>(never sends email)"]
 ```
 
+## Report Schedule & Contents
+
+All schedules run at **10:00 AM `America/Toronto`**.
+
+| When | Report / Job | Contents |
+| --- | --- | --- |
+| **Mar 30, Jun 29, Sep 29, Dec 30** | `quarter_reminder` *(zero-LLM)* | Short reminder to log the quarter-end CAD bank balance in HomeApp before the closing cutoff (`Q_end + 1d 10:00 AM ET`). |
+| **1st of every month** | `monthly_report` *(previous month)* | CAD cash-flow overview (regular vs. windfall earnings, fixed vs. discretionary living spend, net investments, savings rate), category comparisons (MoM, YoY, trailing 6-month avg), and logging/hygiene checks (flipped earning debits, missing paychecks, missed recurring schedules, 48h duplicates, stale cash balance). |
+| **Apr 1, Jul 1, Oct 1, Jan 1** | `monthly_report` *(+ quarterly reconciliation)* | Everything above, plus **quarter-end balance reconciliation** comparing the closing snapshot (`[Q_end - 2d 00:00 ET, Q_end + 1d 10:00 AM ET]`) against `prior + credits - debits` (2% tolerance). If the prior quarter-end balance is missing, it notes the missed quarter and falls back to the **latest balance within the past 2 quarters (210 days)**; if none exists within 2 quarters, it reports no baseline found. |
+| **Jul 1 (`-06`) & Jan 1 (`-12`)** | `monthly_report` *(2 separate emails, same schedule)* | Sends the monthly + Q2/Q4 reconciliation briefing above **and a separate Half-Year / Year-End Review email** (`HomeApp Half-Year Review — YYYY H1` or `HomeApp Year-End Review — YYYY`) covering the annual savings goal (`$50,000 CAD` default; bank delta + net investments, with transaction-implied fallback if the closing balance is missing) plus the attached CSV export (`expenses-YYYY-H1.csv` or `expenses-YYYY-full-year.csv`). |
+
 ## Features: `expense_report` Advisor
 
 | Schedule (`America/Toronto`) | Job | LLM Used? | What It Sends |

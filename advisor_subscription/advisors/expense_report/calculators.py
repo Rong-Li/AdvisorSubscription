@@ -45,7 +45,7 @@ _DUPLICATE_WINDOW_SECONDS = 48 * 3600
 _STALE_CASH_MAX_DAYS = 60
 _NOTABLE_MIN_DELTA_CAD = 50.0
 _NOTABLE_MIN_DELTA_PCT = 20.0
-_EXPENSE_TTL_DAYS = 730
+_MAX_RECON_LOOKBACK_DAYS = 210  # 2 quarters (2 * 105d buffer)
 _MISSED_QUARTER_MAX_DAYS = 105
 _RECONCILIATION_TOLERANCE_PCT = 0.02
 _QUARTER_END_MONTHS = frozenset({3, 6, 9, 12})
@@ -494,7 +494,7 @@ def compute_quarterly_reconciliation(
     prior_candidates = [
         snap
         for snap in balances
-        if _ensure_utc(snap.record_time) < closing_utc and (closing_utc - _ensure_utc(snap.record_time)) <= timedelta(days=_EXPENSE_TTL_DAYS)
+        if _ensure_utc(snap.record_time) < closing_utc and (closing_utc - _ensure_utc(snap.record_time)) <= timedelta(days=_MAX_RECON_LOOKBACK_DAYS)
     ]
     if not prior_candidates:
         return {

@@ -42,8 +42,8 @@ class AdvisorPlugin(Protocol):
     name: str
     jobs: set[str]
 
-    def execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload:
-        """Execute a supported advisor job and return the resulting email payload."""
+    def execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload | list[EmailPayload]:
+        """Execute a supported advisor job and return one or more email payloads."""
         ...
 
 
@@ -59,7 +59,7 @@ class PluginRegistry:
             raise ValueError(f'Advisor plugin already registered: {plugin.name}')
         self._plugins[plugin.name] = plugin
 
-    def dispatch(self, advisor: str, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload:
+    def dispatch(self, advisor: str, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload | list[EmailPayload]:
         """Dispatch a job to a registered advisor plugin after validating name and job."""
         plugin = self._plugins.get(advisor)
         if plugin is None:

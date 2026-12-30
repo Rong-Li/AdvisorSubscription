@@ -30,37 +30,61 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if event.get('target_month'):
         payload_in['target_month'] = str(event['target_month'])
 
-    email_payload = registry.dispatch(advisor, job, payload_in, ctx)
+    result = registry.dispatch(advisor, job, payload_in, ctx)
+    email_payloads = result if isinstance(result, list) else [result]
 
     sent = False
-    message_id: str | None = None
-    if not dry_run:
-        sender = GmailSMTPSender(
+    sender = (
+        GmailSMTPSender(
             app_password=settings.smtp_app_password.get_secret_value(),
             host=settings.smtp_host,
             port=settings.smtp_port,
         )
-        message_id = sender.send(email_payload, settings.smtp_sender_email, settings.recipient_list)
-        sent = True
+        if not dry_run
+        else None
+    )
 
-    attachment_names = [attachment.filename for attachment in email_payload.attachments]
+    email_results: list[dict[str, Any]] = []
+    total_attachments = 0
+    for email_payload in email_payloads:
+        message_id: str | None = None
+        if sender is not None:
+            message_id = sender.send(email_payload, settings.smtp_sender_email, settings.recipient_list)
+            sent = True
+        attachment_names = [attachment.filename for attachment in email_payload.attachments]
+        total_attachments += len(attachment_names)
+        email_results.append(
+            {
+                'sent': sender is not None,
+                'message_id': message_id,
+                'subject': email_payload.subject,
+                'attachments': attachment_names,
+            }
+        )
+
     logger.info(
-        'Advisor run complete advisor=%s job=%s dry_run=%s sent=%s attachment_count=%d',
+        'Advisor run complete advisor=%s job=%s dry_run=%s sent=%s email_count=%d attachment_count=%d',
         advisor,
         job,
         dry_run,
         sent,
-        len(attachment_names),
+        len(email_results),
+        total_attachments,
     )
+
+    first = email_results[0]
+    body: dict[str, Any] = {
+        'advisor': advisor,
+        'job': job,
+        'sent': sent,
+        'message_id': first['message_id'],
+        'subject': first['subject'],
+        'attachments': first['attachments'],
+    }
+    if len(email_results) > 1:
+        body['emails'] = email_results
 
     return {
         'statusCode': 200,
-        'body': {
-            'advisor': advisor,
-            'job': job,
-            'sent': sent,
-            'message_id': message_id,
-            'subject': email_payload.subject,
-            'attachments': attachment_names,
-        },
+        'body': body,
     }

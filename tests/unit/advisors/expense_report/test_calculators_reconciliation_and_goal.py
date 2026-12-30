@@ -101,7 +101,7 @@ def test_quarterly_reconciliation_picks_closest_snapshot_and_checks_105d_and_2pc
 
 def test_quarterly_reconciliation_handles_missing_or_expired_prior_balance_and_invalid_quarter():
     mar31 = BalanceSnapshot(15000.0, datetime(2026, 3, 31, 20, 0, tzinfo=timezone.utc), 'Q1 close')
-    too_old = BalanceSnapshot(5000.0, datetime(2024, 3, 30, 20, 0, tzinfo=timezone.utc), '731 days old')
+    too_old = BalanceSnapshot(5000.0, datetime(2025, 9, 1, 20, 0, tzinfo=timezone.utc), '211 days old (> 2 quarters)')
 
     res = compute_quarterly_reconciliation('2026-03', [mar31, too_old], lambda s, e: [])
     assert res['balance_found'] is True
