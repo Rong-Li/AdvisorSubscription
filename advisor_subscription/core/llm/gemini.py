@@ -8,6 +8,16 @@ import httpx
 from advisor_subscription.core.llm.base import LLMResponse, ToolCall, ToolResult, ToolSpec
 
 _DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
+_UNSUPPORTED_SCHEMA_KEYS = frozenset({'additionalProperties', '$schema', '$defs', '$ref', 'minimum', 'maximum'})
+
+
+def _sanitize_gemini_schema(node: Any) -> Any:
+    """Recursively remove JSON Schema keywords rejected by Gemini v1beta functionDeclarations."""
+    if isinstance(node, dict):
+        return {k: _sanitize_gemini_schema(v) for k, v in node.items() if k not in _UNSUPPORTED_SCHEMA_KEYS}
+    if isinstance(node, list):
+        return [_sanitize_gemini_schema(item) for item in node]
+    return node
 
 
 class GeminiProvider:
@@ -45,7 +55,12 @@ class GeminiProvider:
             payload['systemInstruction'] = {'parts': system_parts}
         if tools:
             payload['tools'] = [
-                {'functionDeclarations': [{'name': tool.name, 'description': tool.description, 'parameters': tool.json_schema} for tool in tools]}
+                {
+                    'functionDeclarations': [
+                        {'name': tool.name, 'description': tool.description, 'parameters': _sanitize_gemini_schema(tool.json_schema)}
+                        for tool in tools
+                    ]
+                }
             ]
 
         url = f'{self.base_url}/models/{self.model}:generateContent'

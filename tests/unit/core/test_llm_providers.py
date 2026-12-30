@@ -17,7 +17,15 @@ def _dummy_tool() -> ToolSpec:
     return ToolSpec(
         name='get_monthly_overview',
         description='Fetch overview',
-        json_schema={'type': 'object', 'properties': {'month': {'type': 'string'}}, 'required': ['month']},
+        json_schema={
+            'type': 'object',
+            'properties': {
+                'month': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50},
+            },
+            'required': ['month'],
+            'additionalProperties': False,
+        },
         handler=lambda args: {'ok': True},
     )
 
@@ -74,6 +82,11 @@ def test_gemini_provider_translates_tool_calls_thought_parts_and_headers():
 
     assert seen_requests[0].headers['x-goog-api-key'] == 'secret-key'
     assert 'secret-key' not in str(seen_requests[0].url)
+    first_body = json.loads(seen_requests[0].content.decode())
+    sent_params = first_body['tools'][0]['functionDeclarations'][0]['parameters']
+    assert 'additionalProperties' not in sent_params
+    assert 'minimum' not in sent_params['properties']['limit']
+    assert 'maximum' not in sent_params['properties']['limit']
     assert len(first.tool_calls) == 1
     assert first.tool_calls[0].name == 'get_monthly_overview'
     assert first.tool_calls[0].arguments == {'month': '2026-03'}
