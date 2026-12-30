@@ -3,7 +3,7 @@
 import calendar
 import csv
 import io
-from datetime import date, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from advisor_subscription.advisors.expense_report.dates import _parse_month
@@ -197,20 +197,26 @@ def build_fallback_report_markdown(
     return '\n'.join(lines) + '\n'
 
 
+def _created_at_utc(exp: CadExpense) -> datetime:
+    """Normalize an expense timestamp to timezone-aware UTC (treating naive as UTC)."""
+    if exp.created_at.tzinfo is None:
+        return exp.created_at.replace(tzinfo=timezone.utc)
+    return exp.created_at.astimezone(timezone.utc)
+
+
 def build_expenses_csv_attachment(
     expenses: list[CadExpense],
     filename: str,
     tz_name: str = 'America/Toronto',
 ) -> EmailAttachment:
-    """Serialize sanitized CAD expenses into a UTF-8 BOM CSV attachment with formula escaping."""
+    """Serialize sanitized CAD expenses into a chronologically sorted UTF-8 BOM CSV attachment."""
     tz = ZoneInfo(tz_name)
     buf = io.StringIO(newline='')
     writer = csv.writer(buf, lineterminator='\n')
     writer.writerow(['date_et', 'category', 'transaction_type', 'amount_cad', 'merchant', 'description', 'recurring_payment'])
 
-    for exp in expenses:
-        created_utc = exp.created_at.replace(tzinfo=timezone.utc) if exp.created_at.tzinfo is None else exp.created_at.astimezone(timezone.utc)
-        local_date_str = created_utc.astimezone(tz).strftime('%Y-%m-%d')
+    for exp in sorted(expenses, key=_created_at_utc):
+        local_date_str = _created_at_utc(exp).astimezone(tz).strftime('%Y-%m-%d')
         writer.writerow(
             [
                 local_date_str,

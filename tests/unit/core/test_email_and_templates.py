@@ -39,6 +39,21 @@ def test_csv_attachment_formats_toronto_dates_and_escapes_formulas():
     assert '100.00' in text
 
 
+def test_csv_attachment_sorts_out_of_order_mixed_naive_and_aware_timestamps():
+    rows = [
+        CadExpense(30.0, 'Shopping', 'Debit', datetime(2026, 6, 15, 16, 0, tzinfo=timezone.utc), 'Third', None, False),
+        CadExpense(10.0, 'Groceries', 'Debit', datetime(2026, 1, 5, 15, 0), 'First', None, False),
+        CadExpense(20.0, 'Dine Out', 'Debit', datetime(2026, 3, 20, 12, 0, tzinfo=timezone.utc), 'Second', None, False),
+    ]
+    att = build_expenses_csv_attachment(rows, 'expenses-2026-H1.csv', 'America/Toronto')
+    lines = att.content.decode('utf-8-sig').strip().splitlines()
+    assert len(lines) == 4
+    data_rows = lines[1:]
+    assert data_rows[0].startswith('2026-01-05,') and ',First,' in data_rows[0]
+    assert data_rows[1].startswith('2026-03-20,') and ',Second,' in data_rows[1]
+    assert data_rows[2].startswith('2026-06-15,') and ',Third,' in data_rows[2]
+
+
 def test_quarter_reminder_and_fallback_markdown():
     reminder = build_quarter_reminder_email(date(2026, 3, 30))
     assert 'Q1 2026' in reminder.subject
