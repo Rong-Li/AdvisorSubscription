@@ -123,7 +123,6 @@ Standard-tier SSM Parameter Store parameters are **$0/month**.
 | --- | --- |
 | `USE_SSM` | `true` |
 | `SSM_PREFIX` | `/advisor-subscription` |
-| `AWS_REGION` | `ca-central-1` |
 | `LLM_PROVIDER` | `gemini` |
 | `LLM_MODEL` | `gemini-2.5-pro` |
 | `LLM_HTTP_TIMEOUT_SECONDS` | `120.0` |
@@ -133,6 +132,8 @@ Standard-tier SSM Parameter Store parameters are **$0/month**.
 | `ANNUAL_SAVINGS_GOAL_CAD` | `50000.0` |
 | `EXPECTED_MIN_MONTHLY_PAYCHECKS` | `4` |
 | `TIMEZONE` | `America/Toronto` |
+
+> **Note:** Do **not** add `AWS_REGION` manually — it is a reserved environment variable that AWS Lambda sets automatically from the function's region (`ca-central-1`).
 
 7. Click **Save**.
 
