@@ -2,6 +2,7 @@
 name = "advisor-subscription"
 version = "0.1.0"
 description = "Extensible, AI-provider-independent personal financial advisor platform"
+readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "pydantic>=2.10.0",

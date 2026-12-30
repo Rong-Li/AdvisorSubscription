@@ -1,0 +1,88 @@
+name: Deploy AdvisorSubscription
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  AWS_REGION: ca-central-1
+  PYTHON_VERSION: '3.14'
+
+jobs:
+  test:
+    name: Run Tests & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: 'latest'
+
+      - name: Set up Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: uv sync --all-extras
+
+      - name: Run unit tests with coverage
+        run: uv run pytest tests/unit/ -v --cov=advisor_subscription --cov-report=term-missing
+
+      - name: Run Ruff lint check
+        run: uvx ruff check advisor_subscription tests
+
+      - name: Run Ruff format check
+        run: uvx ruff format --check advisor_subscription tests
+
+  deploy:
+    name: Deploy to AWS Lambda
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: 'latest'
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build zero-layer deployment bundle
+        run: |
+          uv export --frozen --no-dev --no-emit-project -o requirements.txt
+          rm -rf dist/
+          mkdir -p dist
+          uv pip install \
+            --no-cache \
+            --only-binary=:all: \
+            --python-platform x86_64-manylinux_2_28 \
+            --python-version ${{ env.PYTHON_VERSION }} \
+            --target dist \
+            -r requirements.txt
+          find dist -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+          find dist -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true
+          find dist -type d -name "test" -exec rm -rf {} + 2>/dev/null || true
+          find dist -type f -name "*.pyc" -delete 2>/dev/null || true
+          find dist -type f -name "*.pyo" -delete 2>/dev/null || true
+          cp -r advisor_subscription dist/
+          rm -f requirements.txt
+
+      - name: Deploy Lambda function
+        uses: aws-actions/aws-lambda-deploy@v1
+        with:
+          function-name: lambda-home-advisor-subscription
+          code-artifacts-dir: ./dist
+          runtime: python3.14
+          handler: advisor_subscription.handler.handler
+          architecture: x86_64
