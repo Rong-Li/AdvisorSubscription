@@ -5,13 +5,13 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-_MONTH_PATTERN = re.compile(r'^(\d{4})-(\d{2})$')
+_MONTH_PATTERN = re.compile(r'(\d{4})-(\d{2})')
 _QUARTER_END_MONTHS = frozenset({3, 6, 9, 12})
 
 
 def _parse_month(month: str) -> tuple[int, int]:
     """Validate and parse a YYYY-MM string into (year, month_num)."""
-    match = _MONTH_PATTERN.match(month)
+    match = _MONTH_PATTERN.fullmatch(month)
     if not match:
         raise ValueError(f'Invalid month format (expected YYYY-MM): {month!r}')
     year = int(match.group(1))

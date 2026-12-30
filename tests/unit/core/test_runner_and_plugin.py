@@ -148,3 +148,12 @@ def test_plugin_registry_registers_dispatches_and_validates_advisor_and_job():
 
     with pytest.raises(ValueError, match='Unsupported job'):
         registry.dispatch('expense_report', 'unknown_job', {}, ctx)
+
+
+def test_skill_runner_raises_on_empty_or_whitespace_final_response(caplog):
+    caplog.set_level(logging.ERROR)
+    for bad_text in (None, '', '   \n\t  '):
+        llm = _FakeLLM([LLMResponse(text=bad_text, tool_calls=[], raw_assistant_turn={})])
+        with pytest.raises(ValueError, match='empty final response'):
+            SkillRunner(llm, max_turns=3).run('Rules', 'Run', [])
+    assert any(rec.levelname == 'ERROR' for rec in caplog.records)

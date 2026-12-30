@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 
     saved_attachments: list[str] = []
     for attachment in email_payload.attachments:
-        att_path = out_path.parent / attachment.filename
+        att_path = out_path.parent / Path(attachment.filename).name
         att_path.write_bytes(attachment.content)
         saved_attachments.append(str(att_path))
 

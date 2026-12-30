@@ -56,7 +56,7 @@ Settings are loaded from environment variables (or a local `.env` file) via `Adv
 | `ANNUAL_SAVINGS_GOAL_CAD` | `50000.0` | No | Annual savings target used in H1 and Year-End reviews |
 | `EXPECTED_MIN_MONTHLY_PAYCHECKS` | `4` | No | Minimum expected monthly Salary entries for hygiene checks |
 | `TIMEZONE` | `America/Toronto` | No | IANA timezone for month, quarter, and year boundaries |
-| `AWS_REGION` | `ca-central-1` | No | AWS region for SSM parameter lookup |
+| `AWS_REGION` | `ca-central-1` | No | AWS region for SSM parameter lookup *(auto-injected in AWS Lambda — do not set manually)* |
 | `USE_SSM` | `false` | No | Set `true` in AWS Lambda to load secrets from SSM |
 | `SSM_PREFIX` | `/advisor-subscription` | No | Prefix for the three `SecureString` SSM parameters |
 

@@ -180,6 +180,7 @@ Because the function name `lambda-home-advisor-subscription` matches the existin
    - **Time zone:** `America/Toronto`
    - **Flexible time window:** `Off`
    - **Target:** **AWS Lambda** → **Invoke** → `lambda-home-advisor-subscription`
+   - **Retry policy:** `MaximumRetryAttempts: 1`
    - **Permissions:** Create new role for this schedule (default)
 
 | Schedule Name | Cron Expression | Payload (JSON) |
@@ -243,4 +244,4 @@ Because the function name `lambda-home-advisor-subscription` matches the existin
    Then remove `"dry_run": true` to confirm the full MongoDB → Gemini → HTML/CSV → Gmail SMTP flow works end-to-end.
 
 4. **Verify CloudWatch Logs contain no secrets or financial data:**
-   Confirm log lines only contain metadata like `advisor=...`, `job=...`, `turn_count=...`, `message_id=...`, and `attachment_count=...`.
+   Confirm log lines only contain metadata like `advisor=...`, `job=...`, `turn=...`, `message_id=...`, and `attachment_count=...`.

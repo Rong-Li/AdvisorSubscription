@@ -40,8 +40,12 @@ class SkillRunner:
         for turn in range(1, self._max_turns + 1):
             response = self._llm.generate(messages, tools, temperature=self._temperature)
             if not response.tool_calls:
+                text = (response.text or '').strip()
+                if not text:
+                    logger.error('Runner received empty final response turn=%d', turn)
+                    raise ValueError('LLM returned empty final response')
                 logger.info('Runner completed turn=%d', turn)
-                return (response.text or '').strip()
+                return text
 
             results = [self._execute_tool(turn, call, tool_map) for call in response.tool_calls]
             messages = self._llm.append_tool_results(messages, response, results)

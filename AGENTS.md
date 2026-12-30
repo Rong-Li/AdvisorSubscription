@@ -12,14 +12,14 @@ See `docs/superpowers/specs/2026-12-29-advisor-subscription-design.md` and `docs
 | --- | --- |
 | `pyproject.toml` | Package metadata (`advisor-subscription`), runtime/dev dependencies, `advisor` CLI entry point, pytest & Ruff config |
 | `advisor_subscription/core/config.py` | `AdvisorSettings` (`pydantic-settings`), `.recipient_list`, and cached `get_settings()` with lazy AWS SSM `SecureString` overlay |
-| `advisor_subscription/core/plugin.py` | `EmailAttachment`, `EmailPayload`, `RuntimeContext`, `AdvisorPlugin` protocol, and `PluginRegistry` *(planned)* |
-| `advisor_subscription/core/llm/` | Provider-agnostic `LLMProvider` protocol (`base.py`), `httpx` adapters (`gemini.py`, `anthropic.py`, `openai_compat.py`), and `factory.py` *(planned)* |
-| `advisor_subscription/core/runner.py` | `SKILL.md` loader and bounded tool-calling loop (`MAX_TOOL_TURNS = 10`) with redacted logging *(planned)* |
-| `advisor_subscription/core/email.py` | `EmailSender` protocol, Markdown-to-HTML rendering, and `GmailSMTPSender` (`smtp.gmail.com:465`) *(planned)* |
-| `advisor_subscription/advisors/__init__.py` | `build_default_registry()` registering active advisor plugins *(planned)* |
-| `advisor_subscription/advisors/expense_report/` | Advisor #1: `dates.py`, `mongo_ro.py`, `calculators.py`, `tools.py`, `templates.py`, `SKILL.md`, and `plugin.py` *(planned)* |
-| `advisor_subscription/handler.py` | AWS Lambda entrypoint (`handler(event, context)`); the only entrypoint permitted to send emails *(planned)* |
-| `advisor_subscription/cli.py` | Local preview CLI (`uv run advisor preview ...`); writes local HTML/CSV previews and never sends emails *(planned)* |
+| `advisor_subscription/core/plugin.py` | `EmailAttachment`, `EmailPayload`, `RuntimeContext`, `AdvisorPlugin` protocol, and `PluginRegistry` |
+| `advisor_subscription/core/llm/` | Provider-agnostic `LLMProvider` protocol (`base.py`), `httpx` adapters (`gemini.py`, `anthropic.py`, `openai_compat.py`), and `factory.py` |
+| `advisor_subscription/core/runner.py` | `SKILL.md` loader and bounded tool-calling loop (`MAX_TOOL_TURNS = 10`) with redacted logging |
+| `advisor_subscription/core/email.py` | `EmailSender` protocol, Markdown-to-HTML rendering, and `GmailSMTPSender` (`smtp.gmail.com:465`) |
+| `advisor_subscription/advisors/__init__.py` | `build_default_registry()` registering active advisor plugins |
+| `advisor_subscription/advisors/expense_report/` | Advisor #1: `dates.py`, `mongo_ro.py`, `calculators.py`, `tools.py`, `templates.py`, `SKILL.md`, and `plugin.py` |
+| `advisor_subscription/handler.py` | AWS Lambda entrypoint (`handler(event, context)`); the only entrypoint permitted to send emails |
+| `advisor_subscription/cli.py` | Local preview CLI (`uv run advisor preview ...`); writes local HTML/CSV previews and never sends emails |
 | `tests/unit/` | Unit tests mirroring `advisor_subscription/` using `pytest`, `moto[ssm]`, `httpx.MockTransport`, and mocks |
 | `docs/superpowers/` | Design specification and step-by-step implementation plan |
 
@@ -60,7 +60,7 @@ rtk uvx ruff format --check advisor_subscription tests
 Future periodic advisors (such as a monthly `credit_card_offers` scraper/advisor) plug into the shared core without modifying the runner, LLM adapters, or email sender:
 
 1. **Create a package:** Add `advisor_subscription/advisors/<advisor_name>/` with `plugin.py` (plus domain modules, `SKILL.md` if AI-backed, `tools.py`, and `templates.py`).
-2. **Implement `AdvisorPlugin`:** Define a class with `name: str` and `run(self, job: str, ctx: RuntimeContext, target_month: str | None = None) -> EmailPayload`. Keep deterministic jobs free of LLM calls and give AI-backed jobs a deterministic fallback `EmailPayload` on LLM errors.
+2. **Implement `AdvisorPlugin`:** Define a class with `name: str`, `jobs: set[str]`, and `execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload`. Keep deterministic jobs free of LLM calls and give AI-backed jobs a deterministic fallback `EmailPayload` on LLM errors.
 3. **Define isolated tools:** Expose domain operations as `ToolSpec` definitions with explicit JSON schemas and sanitized, PII-free dictionary outputs. Do not import vendor LLM SDKs.
 4. **Register the plugin:** Add the new plugin instance inside `build_default_registry()` in `advisor_subscription/advisors/__init__.py`.
 5. **Verify locally & test:** Add unit tests under `tests/unit/advisors/<advisor_name>/` covering deterministic math, tool outputs, fallback behavior, and PII/log redaction, then preview output locally via `uv run advisor preview` without sending emails.
