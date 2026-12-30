@@ -43,7 +43,7 @@ Settings are loaded from environment variables (or a local `.env` file) via `Adv
 | Env Var | Default | Secret? | Description |
 | --- | --- | --- | --- |
 | `LLM_PROVIDER` | `gemini` | No | `gemini`, `anthropic`, or `openai` |
-| `LLM_MODEL` | `gemini-2.5-pro` | No | Model identifier for the selected provider |
+| `LLM_MODEL` | `gemini-4-neon` | No | Model identifier for the selected provider |
 | `LLM_API_KEY` | `""` | **Yes** (SSM) | Provider API key (`/advisor-subscription/llm_api_key`) |
 | `LLM_HTTP_TIMEOUT_SECONDS` | `120.0` | No | HTTP request timeout for LLM API calls |
 | `MONGO_RO_URI` | `""` | **Yes** (SSM) | Read-only MongoDB Atlas URI (`/advisor-subscription/mongo_ro_uri`) |
@@ -84,7 +84,7 @@ All vendor HTTP protocols live inside `advisor_subscription/core/llm/` using `ht
 
 | Provider | `LLM_PROVIDER` | Example `LLM_MODEL` |
 | --- | --- | --- |
-| Google Gemini | `gemini` | `gemini-2.5-pro` |
+| Google Gemini | `gemini` | `gemini-4-neon` |
 | Anthropic Claude | `anthropic` | `claude-sonnet-4-20250514` |
 | OpenAI (or compatible) | `openai` | `gpt-4.1` |
 

@@ -76,7 +76,7 @@ def build_report_subject(target_month: str, modes: list[str], degraded: bool = F
     month_name = calendar.month_name[month_num]
     quarter_num = (month_num - 1) // 3 + 1
 
-    base = f'CAD Financial Briefing — {month_name} {year} ({target_month})'
+    base = f'HomeApp Financial Briefing — {month_name} {year}'
     if 'year_end_goal' in modes:
         suffix = f' • Q{quarter_num} & Year-End $50K Goal Review'
     elif 'half_year_goal' in modes:

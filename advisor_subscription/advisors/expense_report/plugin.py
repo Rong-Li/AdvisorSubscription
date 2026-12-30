@@ -194,5 +194,5 @@ class ExpenseReportAdvisor:
                 close_fn()
 
         subject = build_report_subject(target_month, modes, degraded=degraded)
-        title = f'CAD Financial Briefing — {target_month}'
+        title = f'HomeApp Financial Briefing — {target_month}'
         return render_markdown_email(subject=subject, title=title, markdown_body=markdown_body, attachments=attachments)

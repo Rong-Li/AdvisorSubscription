@@ -14,7 +14,7 @@ class AdvisorSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', env_file_encoding='utf-8', extra='ignore')
 
     llm_provider: str = 'gemini'
-    llm_model: str = 'gemini-2.5-pro'
+    llm_model: str = 'gemini-4-neon'
     llm_api_key: SecretStr = SecretStr('')
     llm_http_timeout_seconds: float = 120.0
 

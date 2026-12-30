@@ -18,7 +18,7 @@ def test_settings_from_env_parses_recipients_and_defaults(monkeypatch):
 
     settings = get_settings()
     assert settings.llm_provider == 'gemini'
-    assert settings.llm_model == 'gemini-2.5-pro'
+    assert settings.llm_model == 'gemini-4-neon'
     assert settings.llm_http_timeout_seconds == 120.0
     assert settings.annual_savings_goal_cad == 50000.0
     assert settings.expected_min_monthly_paychecks == 4

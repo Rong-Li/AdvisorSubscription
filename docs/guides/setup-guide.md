@@ -28,7 +28,7 @@ This click-by-click guide walks you through setting up `AdvisorSubscription` on 
 1. Go to [Google AI Studio](https://aistudio.google.com/) and sign in.
 2. Open **API keys** → **Create API key** in a **billed/credited** Google Cloud project (paid tier ensures Google excludes API prompts from model training).
 3. Copy the generated key and save it temporarily in your password manager for Step 4.
-4. Keep `LLM_PROVIDER=gemini` and `LLM_MODEL=gemini-2.5-pro`.
+4. Keep `LLM_PROVIDER=gemini` and `LLM_MODEL=gemini-4-neon`.
 
 ---
 
@@ -124,7 +124,7 @@ Standard-tier SSM Parameter Store parameters are **$0/month**.
 | `USE_SSM` | `true` |
 | `SSM_PREFIX` | `/advisor-subscription` |
 | `LLM_PROVIDER` | `gemini` |
-| `LLM_MODEL` | `gemini-2.5-pro` |
+| `LLM_MODEL` | `gemini-4-neon` |
 | `LLM_HTTP_TIMEOUT_SECONDS` | `120.0` |
 | `MONGO_DATABASE` | `homeapp` |
 | `SMTP_SENDER_EMAIL` | `yourname.homeadvisor@gmail.com` |

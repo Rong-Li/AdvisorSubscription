@@ -159,19 +159,19 @@ def test_fallback_markdown_includes_hygiene_reconciliation_and_goal_sections():
 
 def test_build_report_subject_formats_modes_and_degraded_flag():
     monthly_subj = build_report_subject('2026-02', ['monthly'])
-    assert '2026-02' in monthly_subj
+    assert monthly_subj == 'HomeApp Financial Briefing — February 2026'
     assert 'Fallback' not in monthly_subj
 
     q_subj = build_report_subject('2026-03', ['monthly', 'quarterly_reconciliation'])
-    assert '2026-03' in q_subj
+    assert 'March 2026' in q_subj
     assert 'Q1' in q_subj
 
     h1_subj = build_report_subject('2026-06', ['monthly', 'quarterly_reconciliation', 'half_year_goal'])
-    assert '2026-06' in h1_subj
+    assert 'June 2026' in h1_subj
     assert 'Half-Year' in h1_subj
 
     ye_subj = build_report_subject('2026-12', ['monthly', 'quarterly_reconciliation', 'year_end_goal'], degraded=True)
-    assert '2026-12' in ye_subj
+    assert 'December 2026' in ye_subj
     assert 'Year-End' in ye_subj
     assert 'Fallback' in ye_subj or 'Summary' in ye_subj
 
