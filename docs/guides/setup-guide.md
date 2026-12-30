@@ -158,6 +158,8 @@ Because the function name `lambda-home-advisor-subscription` matches the existin
 }
 ```
 
+> **Note (GitHub immutable OIDC subjects):** Newer repositories may enable `use_immutable_subject: true`, sending `repo:OWNER@OWNER_ID/REPO@REPO_ID:...` instead of `repo:OWNER/REPO:*`. Check yours with `gh api repos/YOUR_GITHUB_USERNAME/AdvisorSubscription/actions/oidc/customization/sub` and use the returned `sub_claim_prefix:*` in the trust policy if `sts:AssumeRoleWithWebIdentity` fails.
+
 4. Click **Update policy**.
 5. Copy the **Role ARN** (`arn:aws:iam::YOUR_ACCOUNT_ID:role/GitHubActions-HomeApp`).
 

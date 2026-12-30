@@ -177,11 +177,13 @@ class ExpenseReportAdvisor:
                 markdown_body = SkillRunner(ctx.llm).run(skill_markdown, user_prompt, tools)
             except Exception as exc:
                 degraded = True
+                status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
                 logger.error(
-                    'Advisor LLM run failed advisor=%s job=monthly_report target_month=%s error_type=%s',
+                    'Advisor LLM run failed advisor=%s job=monthly_report target_month=%s error_type=%s status_code=%s',
                     self.name,
                     target_month,
                     type(exc).__name__,
+                    status_code,
                 )
                 markdown_body = _build_fallback_markdown(store, target_month, modes, settings, ctx)
 
