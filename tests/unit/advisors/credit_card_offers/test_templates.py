@@ -74,6 +74,11 @@ def test_render_email_has_top_3_plus_3_continuation_no_duplication_and_inline_so
     assert '可转 Aeroplan / Star Alliance 航司' in payload.html_body
     assert '积分用途：可转 Cathay Pacific (Asia Miles) / BA Avios' in payload.text_body
 
+    # #4-#6 stays compact: no verbose why_ranked / caveats lines duplicated below Top 3
+    assert '推荐原因 1' in payload.html_body
+    assert '推荐原因 4' not in payload.html_body
+    assert '推荐原因 4' not in payload.text_body
+
     # #4 appears after #3 and before non-card footer
     assert payload.html_body.index('Test Card 3') < payload.html_body.index('Test Card 4')
     non_card_heading = '附：本月偶遇的站外非信用卡神单'

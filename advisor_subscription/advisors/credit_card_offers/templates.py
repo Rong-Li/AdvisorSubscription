@@ -98,22 +98,19 @@ def _render_continuation_card(card: CreditCardDeal) -> str:
     badge = _status_badge_html(card.historical_status, muted=True)
     rebate_part = f' &nbsp;&middot;&nbsp; 返现 {html.escape(card.rebate_summary)}' if card.rebate_summary.strip() else ''
     uses_html = (
-        f'<div style="font-size:12px;color:#57534e;margin-top:2px;">用途：{html.escape(card.redemption_uses)}</div>'
+        f'<div style="font-size:12px;color:#78716c;margin-top:2px;">用途：{html.escape(card.redemption_uses)}</div>'
         if card.redemption_uses.strip()
         else ''
     )
-    caveat_inline = f' <span style="color:#92400e;">（{html.escape(card.caveats)}）</span>' if card.caveats.strip() else ''
 
     return (
-        '<div style="padding:9px 13px;border-bottom:1px solid #e7e5e4;background-color:#fafaf9;">'
+        '<div style="padding:8px 13px;border-bottom:1px solid #e7e5e4;background-color:#fafaf9;">'
         f'<div style="font-size:13px;font-weight:600;color:#44403c;">'
         f'<span style="color:#78716c;">#{card.rank}</span> {html.escape(card.card_name)} {badge}</div>'
-        f'<div style="font-size:12px;color:#57534e;margin-top:3px;">'
+        f'<div style="font-size:12px;color:#57534e;margin-top:2px;">'
         f'<strong>{html.escape(card.welcome_bonus)}</strong>{rebate_part} &nbsp;&middot;&nbsp; '
         f'年费 {html.escape(card.annual_fee)} &nbsp;&middot;&nbsp; 消费 {html.escape(card.minimum_spend)}</div>'
         f'{uses_html}'
-        f'<div style="font-size:12px;color:#78716c;margin-top:3px;line-height:1.45;">'
-        f'{html.escape(card.why_ranked)}{caveat_inline}</div>'
         '</div>'
     )
 
@@ -157,7 +154,7 @@ def _render_non_card_footer_html(items: list[BonusNonCardDeal]) -> str:
     )
 
 
-def _format_plain_card(card: CreditCardDeal) -> list[str]:
+def _format_plain_card(card: CreditCardDeal, *, compact: bool = False) -> list[str]:
     label = _STATUS_BADGES.get(card.historical_status, _STATUS_BADGES['unknown'])[0]
     rebate_part = f' | 返现: {card.rebate_summary}' if card.rebate_summary.strip() else ''
     lines = [
@@ -166,7 +163,8 @@ def _format_plain_card(card: CreditCardDeal) -> list[str]:
     ]
     if card.redemption_uses.strip():
         lines.append(f'   积分用途：{card.redemption_uses}')
-    lines.append(f'   {card.why_ranked}' + (f'（注意：{card.caveats}）' if card.caveats.strip() else ''))
+    if not compact:
+        lines.append(f'   {card.why_ranked}' + (f'（注意：{card.caveats}）' if card.caveats.strip() else ''))
     return lines
 
 
@@ -185,7 +183,7 @@ def _render_plain_text(report: CreditCardDealsReport, month_label: str) -> str:
     if rest:
         lines.extend(['', '【更多备选（#4–#6）】'])
         for card in rest:
-            lines.extend(_format_plain_card(card))
+            lines.extend(_format_plain_card(card, compact=True))
 
     if report.bonus_non_card_deals:
         lines.extend(['', '---', '附：本月偶遇的站外非信用卡神单（仅供参考）'])

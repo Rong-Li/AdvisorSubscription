@@ -49,7 +49,7 @@ description: Monthly Canadian credit card welcome bonus and rebate research and 
 ## 语言、简洁度与输出格式
 
 - 使用 **简体中文** 撰写说明、点评和标题；信用卡名称、发卡行、积分体系和返现平台等专有名词保持英文原样（例如 `Avion points`、`Aeroplan`、`Amex Membership Rewards`、`Great Canadian Rebates`、`FYF`）。
-- **保持精炼、一眼能抓重点**：`why_ranked` 严格控制在 **1 句简明核心理由**（直接说清历史高低 + 机票/酒店/返现亮点，不要重复已经列出的年费/消费数字）；`caveats` 只写最关键的坑（无则留空）。
+- **保持精炼、一眼能抓重点**：Top 3 的 `why_ranked` 严格控制在 **1 句简明核心理由**（直接说清历史高低 + 机票/酒店/返现亮点，不要重复已经列出的年费/消费数字）；`#4–#6` 的 `redemption_uses` 控制在半句话内，尽量少字。`caveats` 只写最关键的坑（无则留空）。
 - 所有数字、返现金额和来源 URL 必须来自本轮工具返回结果，严禁编造；每张信用卡尽量附 1–2 个真实来源 URL。
 - 最终**严格只返回一个合法的 JSON 对象**（不要添加多余解释文字），结构如下：
 
