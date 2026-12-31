@@ -32,7 +32,7 @@ def fetch_canada_annual_cpi_pct(
                 continue
             try:
                 values.append(float(raw))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
         if not values:
             return None
