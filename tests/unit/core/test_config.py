@@ -74,3 +74,45 @@ def test_settings_raises_when_required_ssm_parameter_is_missing(monkeypatch):
 
     with pytest.raises(RuntimeError, match='Missing required SSM parameters'):
         get_settings()
+
+
+def test_settings_loads_tavily_api_key_from_env(monkeypatch):
+    get_settings.cache_clear()
+    monkeypatch.setenv('TAVILY_API_KEY', 'tvly-test-key')
+    monkeypatch.setenv('USE_SSM', 'false')
+
+    settings = AdvisorSettings(_env_file=None)
+    assert settings.tavily_api_key.get_secret_value() == 'tvly-test-key'
+    assert settings.tavily_http_timeout_seconds == 30.0
+
+
+@mock_aws
+def test_settings_loads_optional_tavily_key_from_ssm_when_present(monkeypatch):
+    get_settings.cache_clear()
+    ssm = boto3.client('ssm', region_name='ca-central-1')
+    ssm.put_parameter(Name='/advisor-subscription/mongo_ro_uri', Value='mongodb+srv://ro:pw@host/db', Type='SecureString')
+    ssm.put_parameter(Name='/advisor-subscription/llm_api_key', Value='ssm-llm-key', Type='SecureString')
+    ssm.put_parameter(Name='/advisor-subscription/smtp_app_password', Value='ssm-pw', Type='SecureString')
+    ssm.put_parameter(Name='/advisor-subscription/tavily_api_key', Value='tvly-ssm-key', Type='SecureString')
+    monkeypatch.setenv('USE_SSM', 'true')
+    monkeypatch.setenv('SSM_PREFIX', '/advisor-subscription')
+    monkeypatch.delenv('TAVILY_API_KEY', raising=False)
+
+    settings = get_settings()
+    assert settings.tavily_api_key.get_secret_value() == 'tvly-ssm-key'
+
+
+@mock_aws
+def test_settings_ssm_succeeds_when_optional_tavily_key_is_absent(monkeypatch, tmp_path):
+    get_settings.cache_clear()
+    monkeypatch.chdir(tmp_path)
+    ssm = boto3.client('ssm', region_name='ca-central-1')
+    ssm.put_parameter(Name='/advisor-subscription/mongo_ro_uri', Value='mongodb+srv://ro:pw@host/db', Type='SecureString')
+    ssm.put_parameter(Name='/advisor-subscription/llm_api_key', Value='ssm-llm-key', Type='SecureString')
+    ssm.put_parameter(Name='/advisor-subscription/smtp_app_password', Value='ssm-pw', Type='SecureString')
+    monkeypatch.setenv('USE_SSM', 'true')
+    monkeypatch.setenv('SSM_PREFIX', '/advisor-subscription')
+    monkeypatch.delenv('TAVILY_API_KEY', raising=False)
+
+    settings = get_settings()
+    assert settings.tavily_api_key.get_secret_value() == ''

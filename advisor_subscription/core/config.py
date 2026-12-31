@@ -6,6 +6,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SSM_SECRET_FIELDS = ('mongo_ro_uri', 'llm_api_key', 'smtp_app_password')
+_OPTIONAL_SSM_SECRET_FIELDS = ('tavily_api_key',)
 
 
 class AdvisorSettings(BaseSettings):
@@ -17,6 +18,9 @@ class AdvisorSettings(BaseSettings):
     llm_model: str = 'gemini-4-neon'
     llm_api_key: SecretStr = SecretStr('')
     llm_http_timeout_seconds: float = 120.0
+
+    tavily_api_key: SecretStr = SecretStr('')
+    tavily_http_timeout_seconds: float = 30.0
 
     mongo_ro_uri: SecretStr = SecretStr('')
     mongo_database: str = 'homeapp'
@@ -46,12 +50,13 @@ def _load_ssm_secrets(aws_region: str, ssm_prefix: str) -> dict[str, SecretStr]:
     import boto3
 
     prefix = ssm_prefix.rstrip('/')
-    name_to_field = {f'{prefix}/{field}': field for field in _SSM_SECRET_FIELDS}
+    name_to_field = {f'{prefix}/{field}': field for field in (*_SSM_SECRET_FIELDS, *_OPTIONAL_SSM_SECRET_FIELDS)}
     client = boto3.client('ssm', region_name=aws_region)
     response = client.get_parameters(Names=list(name_to_field), WithDecryption=True)
 
     loaded = {name_to_field[param['Name']]: SecretStr(param['Value']) for param in response.get('Parameters', [])}
-    missing = [name for name, field in name_to_field.items() if field not in loaded]
+    required_names = {f'{prefix}/{field}': field for field in _SSM_SECRET_FIELDS}
+    missing = [name for name, field in required_names.items() if field not in loaded]
     if missing:
         raise RuntimeError(f'Missing required SSM parameters: {", ".join(missing)}')
 
