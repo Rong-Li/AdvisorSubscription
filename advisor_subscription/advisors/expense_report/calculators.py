@@ -1,6 +1,7 @@
 """Pure-Python deterministic calculators for monthly expense analysis and hygiene audits."""
 
 import calendar
+import statistics
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone
@@ -40,6 +41,10 @@ LIVING_EXPENSE_CATEGORIES = frozenset(
 )
 INVESTMENT_CATEGORY = 'Investment'
 FIXED_EXPENSE_CATEGORIES = frozenset({'Housing', 'Utilities'})
+_MORTGAGE_PREPAYMENT_KEYWORDS = ('prepay', 'prepayment', 'principal', 'lump sum', '提前还款')
+_VARIABLE_EXPENSE_CATEGORIES = LIVING_EXPENSE_CATEGORIES - {'Housing'}
+_ALWAYS_INCLUDE_STANDOUT_CATEGORIES = frozenset({'Dine Out', 'Groceries'})
+_MAX_STANDOUT_CATEGORIES = 6
 
 _DUPLICATE_WINDOW_SECONDS = 48 * 3600
 _STALE_CASH_MAX_DAYS = 60
@@ -256,6 +261,118 @@ def compute_category_comparisons(month: str, expenses_by_month: dict[str, list[C
         'yoy_month': yoy_month,
         'trailing_6_months': trailing_6,
         'categories': results,
+    }
+
+
+def compute_monthly_highlights(month: str, expenses_by_month: dict[str, list[CadExpense]]) -> dict:
+    """Compute highlight-first metrics: variable spend, top category, standout shifts, YoY flag, and 6m trend."""
+    comparisons = compute_category_comparisons(month, expenses_by_month)
+    categories_map: dict[str, dict] = comparisons['categories']
+    current_map = _category_net_map(expenses_by_month.get(month, []))
+    yoy_map = _category_net_map(expenses_by_month.get(same_month_last_year(month), []))
+
+    variable_spending = round(sum(amount for cat, amount in current_map.items() if cat in _VARIABLE_EXPENSE_CATEGORIES), 2)
+    salary_total = round(
+        sum(exp.amount if exp.transaction_type == 'Credit' else -exp.amount for exp in expenses_by_month.get(month, []) if exp.category == 'Salary'),
+        2,
+    )
+    expense_to_salary_ratio_pct = round((variable_spending / salary_total) * 100.0, 1) if salary_total > 0 else None
+    has_yoy_data = any(abs(amount) >= 0.01 for amount in yoy_map.values())
+
+    positive_variable = [(cat, amount) for cat, amount in current_map.items() if cat in _VARIABLE_EXPENSE_CATEGORIES and amount > 0]
+    top_non_fixed_category: dict | None = None
+    if positive_variable:
+        top_cat, top_val = max(positive_variable, key=lambda pair: (pair[1], pair[0]))
+        top_comp = categories_map.get(top_cat, {})
+        share_pct = round((top_val / variable_spending) * 100.0, 1) if variable_spending > 0 else None
+        top_non_fixed_category = {
+            'category': top_cat,
+            'net_cad': round(top_val, 2),
+            'share_of_variable_pct': share_pct,
+            'rolling_6m_avg_cad': top_comp.get('rolling_6m_avg_cad'),
+            'vs_6m_avg_delta_cad': top_comp.get('rolling_6m_delta_cad'),
+            'vs_6m_avg_pct': top_comp.get('rolling_6m_delta_pct'),
+        }
+
+    def _make_standout_row(cat: str, row: dict) -> dict:
+        return {
+            'category': cat,
+            'current_net_cad': row['current_net_cad'],
+            'mom_delta_cad': row['mom_delta_cad'],
+            'mom_delta_pct': row['mom_delta_pct'],
+            'yoy_delta_cad': row['yoy_delta_cad'],
+            'yoy_delta_pct': row['yoy_delta_pct'],
+            'rolling_6m_avg_cad': row['rolling_6m_avg_cad'],
+            'rolling_6m_delta_cad': row['rolling_6m_delta_cad'],
+            'rolling_6m_delta_pct': row['rolling_6m_delta_pct'],
+        }
+
+    notable_rows = [
+        _make_standout_row(cat, row)
+        for cat, row in categories_map.items()
+        if cat in LIVING_EXPENSE_CATEGORIES
+        and (
+            _is_notable_delta(row['mom_delta_cad'], row['mom_delta_pct'])
+            or _is_notable_delta(row['rolling_6m_delta_cad'], row['rolling_6m_delta_pct'])
+            or (has_yoy_data and _is_notable_delta(row['yoy_delta_cad'], row['yoy_delta_pct']))
+        )
+    ]
+    notable_rows.sort(
+        key=lambda row: max(abs(row['rolling_6m_delta_cad'] or 0.0), abs(row['mom_delta_cad'] or 0.0)),
+        reverse=True,
+    )
+    pinned_rows = [_make_standout_row(cat, categories_map[cat]) for cat in sorted(_ALWAYS_INCLUDE_STANDOUT_CATEGORIES) if cat in categories_map]
+    seen_cats: set[str] = set()
+    standout_categories: list[dict] = []
+    for row in [*pinned_rows, *notable_rows]:
+        if row['category'] in seen_cats:
+            continue
+        seen_cats.add(row['category'])
+        standout_categories.append(row)
+        if len(standout_categories) >= max(_MAX_STANDOUT_CATEGORIES, len(pinned_rows)):
+            break
+    standout_categories.sort(
+        key=lambda row: max(abs(row['rolling_6m_delta_cad'] or 0.0), abs(row['mom_delta_cad'] or 0.0)),
+        reverse=True,
+    )
+
+    trend_keys = [*reversed(trailing_month_keys(month, 5)), month]
+    six_month_variable_trend: list[dict] = []
+    for key in trend_keys:
+        _, month_num = _parse_year_month(key)
+        month_map = _category_net_map(expenses_by_month.get(key, []))
+        var_total = round(sum(amount for cat, amount in month_map.items() if cat in _VARIABLE_EXPENSE_CATEGORIES), 2)
+        six_month_variable_trend.append(
+            {
+                'month': key,
+                'label': calendar.month_abbr[month_num],
+                'amount_cad': var_total,
+            }
+        )
+
+    trailing_6_keys = trailing_month_keys(month, 6)
+    trailing_6_var_totals = [
+        round(
+            sum(amount for cat, amount in _category_net_map(expenses_by_month[k]).items() if cat in _VARIABLE_EXPENSE_CATEGORIES),
+            2,
+        )
+        for k in trailing_6_keys
+        if k in expenses_by_month
+    ]
+    var_6m_avg = round(sum(trailing_6_var_totals) / len(trailing_6_var_totals), 2) if trailing_6_var_totals else None
+    variable_vs_6m_avg_delta_cad = round(variable_spending - var_6m_avg, 2) if var_6m_avg is not None else None
+    variable_vs_6m_avg_pct = _pct_delta(variable_spending, var_6m_avg)
+
+    return {
+        'month': month,
+        'variable_spending_cad': variable_spending,
+        'variable_vs_6m_avg_delta_cad': variable_vs_6m_avg_delta_cad,
+        'variable_vs_6m_avg_pct': variable_vs_6m_avg_pct,
+        'expense_to_salary_ratio_pct': expense_to_salary_ratio_pct,
+        'top_non_fixed_category': top_non_fixed_category,
+        'has_yoy_data': has_yoy_data,
+        'standout_categories': standout_categories,
+        'six_month_variable_trend': six_month_variable_trend,
     }
 
 
@@ -551,6 +668,14 @@ def compute_quarterly_reconciliation(
     }
 
 
+def _is_mortgage_prepayment(exp: CadExpense) -> bool:
+    """Return True when a non-recurring Housing Debit is explicitly labeled as a mortgage prepayment."""
+    if exp.category != 'Housing' or exp.recurring_payment or exp.transaction_type != 'Debit':
+        return False
+    combined = f'{exp.description or ""} {exp.merchant or ""}'.casefold()
+    return any(keyword in combined for keyword in _MORTGAGE_PREPAYMENT_KEYWORDS)
+
+
 def compute_annual_savings_goal(
     as_of_month: str,
     ytd_expenses: list[CadExpense],
@@ -567,7 +692,8 @@ def compute_annual_savings_goal(
     ytd_net_earnings = ytd_regular_earnings + ytd_windfall_earnings
     ytd_net_living_spending = flows['net_living_spending']
     ytd_net_investment = flows['net_investment']
-    transaction_implied_savings = round(ytd_net_earnings - ytd_net_living_spending, 2)
+    ytd_mortgage_prepayment = round(sum(exp.amount for exp in ytd_expenses if _is_mortgage_prepayment(exp)), 2)
+    transaction_implied_savings = round(ytd_net_earnings - ytd_net_living_spending + ytd_mortgage_prepayment, 2)
 
     win_start, win_end, target_end = _closing_window_for_month(as_of_month, tz_name)
     closing_candidates = [snap for snap in balances if win_start <= _ensure_utc(snap.record_time) <= win_end]
@@ -588,7 +714,7 @@ def compute_annual_savings_goal(
     if closing is not None and baseline is not None and _ensure_utc(baseline.record_time) < _ensure_utc(closing.record_time):
         used_transaction_fallback = False
         cad_balance_delta: float | None = round(closing.cad_balance - baseline.cad_balance, 2)
-        ytd_total_saved_cad = round(ytd_net_investment + cad_balance_delta, 2)
+        ytd_total_saved_cad = round(ytd_net_investment + cad_balance_delta + ytd_mortgage_prepayment, 2)
     else:
         used_transaction_fallback = True
         cad_balance_delta = None
@@ -609,6 +735,7 @@ def compute_annual_savings_goal(
         'ytd_net_earnings_cad': round(ytd_net_earnings, 2),
         'ytd_net_living_spending_cad': round(ytd_net_living_spending, 2),
         'ytd_net_investment_cad': round(ytd_net_investment, 2),
+        'ytd_mortgage_prepayment_cad': ytd_mortgage_prepayment,
         'cad_balance_delta': cad_balance_delta,
         'ytd_total_saved_cad': ytd_total_saved_cad,
         'core_savings_cad': round(ytd_total_saved_cad - ytd_windfall_earnings, 2),
@@ -624,4 +751,122 @@ def compute_annual_savings_goal(
         'baseline_record_time_utc': _ensure_utc(baseline.record_time).isoformat() if baseline is not None else None,
         'closing_cad_balance': round(closing.cad_balance, 2) if closing is not None else None,
         'closing_record_time_utc': _ensure_utc(closing.record_time).isoformat() if closing is not None else None,
+    }
+
+
+def compute_period_summary(
+    target_month: str,
+    current_expenses: list[CadExpense],
+    prior_year_expenses: list[CadExpense],
+    tz_name: str = 'America/Toronto',
+) -> dict:
+    """Compute Half-Year (-06) or Year-End (-12) summary stats, YoY, monthly breakdown, H1/H2 split, and superlatives."""
+    year, month_num = _parse_year_month(target_month)
+    if month_num not in {6, 12}:
+        raise ValueError(f'Period summary only supports -06 or -12, got {target_month!r}')
+    period_type = 'half_year' if month_num == 6 else 'year_end'
+    top_limit = 5 if month_num == 6 else 8
+    tz = ZoneInfo(tz_name)
+
+    cur_map = _category_net_map(current_expenses)
+    prior_map = _category_net_map(prior_year_expenses)
+    has_yoy_data = any(abs(val) >= 0.01 for val in prior_map.values())
+
+    variable_spending = round(sum(val for cat, val in cur_map.items() if cat in _VARIABLE_EXPENSE_CATEGORIES), 2)
+    prior_variable_spending = round(sum(val for cat, val in prior_map.items() if cat in _VARIABLE_EXPENSE_CATEGORIES), 2)
+    variable_yoy_delta = round(variable_spending - prior_variable_spending, 2) if has_yoy_data else None
+    variable_yoy_pct = _pct_delta(variable_spending, prior_variable_spending) if has_yoy_data else None
+
+    net_investment = round(cur_map.get(INVESTMENT_CATEGORY, 0.0), 2)
+    prior_net_investment = round(prior_map.get(INVESTMENT_CATEGORY, 0.0), 2)
+    investment_yoy_delta = round(net_investment - prior_net_investment, 2) if has_yoy_data else None
+    investment_yoy_pct = _pct_delta(net_investment, prior_net_investment) if has_yoy_data else None
+
+    monthly_avg_variable = round(variable_spending / month_num, 2)
+
+    cat_rows: list[dict] = []
+    for cat, net_val in cur_map.items():
+        if cat not in _VARIABLE_EXPENSE_CATEGORIES or net_val <= 0:
+            continue
+        prior_val = round(prior_map.get(cat, 0.0), 2)
+        cat_rows.append(
+            {
+                'category': cat,
+                'net_cad': round(net_val, 2),
+                'share_pct': round((net_val / variable_spending) * 100.0, 1) if variable_spending > 0 else None,
+                'prior_net_cad': prior_val if has_yoy_data else None,
+                'yoy_delta_cad': round(net_val - prior_val, 2) if has_yoy_data else None,
+                'yoy_pct': _pct_delta(net_val, prior_val) if has_yoy_data else None,
+            }
+        )
+    cat_rows.sort(key=lambda row: (-row['net_cad'], row['category']))
+    top_categories = cat_rows[:top_limit]
+
+    month_var: dict[int, float] = dict.fromkeys(range(1, month_num + 1), 0.0)
+    month_inv: dict[int, float] = dict.fromkeys(range(1, month_num + 1), 0.0)
+    largest_single: dict | None = None
+    for exp in current_expenses:
+        local_dt = _ensure_utc(exp.created_at).astimezone(tz)
+        if local_dt.year == year and 1 <= local_dt.month <= month_num:
+            signed = _signed_amount(exp)
+            if exp.category in _VARIABLE_EXPENSE_CATEGORIES:
+                month_var[local_dt.month] += signed
+                if exp.transaction_type == 'Debit' and (largest_single is None or exp.amount > largest_single['amount_cad']):
+                    largest_single = {
+                        'category': exp.category,
+                        'amount_cad': round(exp.amount, 2),
+                        'date_local': local_dt.strftime('%Y-%m-%d'),
+                    }
+            elif exp.category == INVESTMENT_CATEGORY:
+                month_inv[local_dt.month] += signed
+
+    monthly_breakdown = [
+        {
+            'month': f'{year:04d}-{m:02d}',
+            'label': calendar.month_abbr[m],
+            'variable_cad': round(month_var[m], 2),
+            'investment_cad': round(month_inv[m], 2),
+        }
+        for m in range(1, month_num + 1)
+    ]
+
+    h1_vs_h2: dict | None = None
+    if month_num == 12:
+        h1_vs_h2 = {
+            'h1_variable_cad': round(sum(month_var[m] for m in range(1, 7)), 2),
+            'h2_variable_cad': round(sum(month_var[m] for m in range(7, 13)), 2),
+            'h1_investment_cad': round(sum(month_inv[m] for m in range(1, 7)), 2),
+            'h2_investment_cad': round(sum(month_inv[m] for m in range(7, 13)), 2),
+        }
+
+    nonzero_months = [item for item in monthly_breakdown if item['variable_cad'] > 0]
+    lightest = min(nonzero_months, key=lambda item: (item['variable_cad'], item['month'])) if nonzero_months else None
+    heaviest = max(nonzero_months, key=lambda item: (item['variable_cad'], item['month'])) if nonzero_months else None
+
+    monthly_median_variable = round(float(statistics.median(item['variable_cad'] for item in monthly_breakdown)), 2) if monthly_breakdown else 0.0
+
+    return {
+        'period_type': period_type,
+        'year': year,
+        'month_count': month_num,
+        'variable_spending_cad': variable_spending,
+        'prior_variable_spending_cad': prior_variable_spending if has_yoy_data else None,
+        'variable_yoy_delta_cad': variable_yoy_delta,
+        'variable_yoy_pct': variable_yoy_pct,
+        'net_investment_cad': net_investment,
+        'prior_net_investment_cad': prior_net_investment if has_yoy_data else None,
+        'investment_yoy_delta_cad': investment_yoy_delta,
+        'investment_yoy_pct': investment_yoy_pct,
+        'monthly_avg_variable_cad': monthly_avg_variable,
+        'monthly_median_variable_cad': monthly_median_variable,
+        'has_yoy_data': has_yoy_data,
+        'top_categories': top_categories,
+        'monthly_breakdown': monthly_breakdown,
+        'h1_vs_h2': h1_vs_h2,
+        'superlatives': {
+            'lightest_month': {'label': lightest['label'], 'amount_cad': lightest['variable_cad']} if lightest else None,
+            'heaviest_month': {'label': heaviest['label'], 'amount_cad': heaviest['variable_cad']} if heaviest else None,
+            'largest_single_expense': largest_single,
+            'total_transactions': len(current_expenses),
+        },
     }

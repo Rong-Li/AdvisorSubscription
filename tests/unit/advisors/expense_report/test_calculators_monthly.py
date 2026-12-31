@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from advisor_subscription.advisors.expense_report.calculators import (
     audit_logging_and_hygiene,
     compute_category_comparisons,
+    compute_monthly_highlights,
     compute_monthly_overview,
     expected_schedule_occurrences,
 )
@@ -161,3 +162,46 @@ def test_audit_stale_cash_balance_60_day_boundary():
     assert (as_of - date(2026, 1, 30)).days == 61
     audit_61 = audit_logging_and_hygiene('2026-03', salary_entries, [], at_61_days, as_of)
     assert any(i['type'] == 'stale_cash_balance' for i in audit_61['issues'])
+
+
+def test_compute_monthly_highlights_excludes_housing_investment_and_detects_yoy():
+    expenses_by_month = {
+        '2026-06': [
+            CadExpense(5000.0, 'Salary', 'Credit', datetime(2026, 6, 1, tzinfo=timezone.utc), None, None, False),
+            CadExpense(3000.0, 'Investment', 'Debit', datetime(2026, 6, 2, tzinfo=timezone.utc), None, None, False),
+            CadExpense(2000.0, 'Housing', 'Debit', datetime(2026, 6, 3, tzinfo=timezone.utc), None, None, True),
+            CadExpense(900.0, 'Travel', 'Debit', datetime(2026, 6, 4, tzinfo=timezone.utc), None, None, False),
+            CadExpense(300.0, 'Groceries', 'Debit', datetime(2026, 6, 5, tzinfo=timezone.utc), None, None, False),
+        ],
+        '2026-05': [
+            CadExpense(2000.0, 'Housing', 'Debit', datetime(2026, 5, 3, tzinfo=timezone.utc), None, None, True),
+            CadExpense(100.0, 'Travel', 'Debit', datetime(2026, 5, 4, tzinfo=timezone.utc), None, None, False),
+            CadExpense(280.0, 'Groceries', 'Debit', datetime(2026, 5, 5, tzinfo=timezone.utc), None, None, False),
+        ],
+        '2025-06': [],
+    }
+    res = compute_monthly_highlights('2026-06', expenses_by_month)
+    assert res['variable_spending_cad'] == 1200.0
+    assert res['variable_vs_6m_avg_delta_cad'] == 820.0
+    assert res['variable_vs_6m_avg_pct'] == round((820.0 / 380.0) * 100.0, 2)
+    assert res['expense_to_salary_ratio_pct'] == 24.0
+    assert res['has_yoy_data'] is False
+    assert res['top_non_fixed_category']['category'] == 'Travel'
+    assert res['top_non_fixed_category']['net_cad'] == 900.0
+    assert res['top_non_fixed_category']['share_of_variable_pct'] == 75.0
+    assert [row['category'] for row in res['standout_categories']] == ['Travel', 'Groceries']
+    assert len(res['six_month_variable_trend']) == 6
+    assert res['six_month_variable_trend'][-1] == {'month': '2026-06', 'label': 'Jun', 'amount_cad': 1200.0}
+    assert res['six_month_variable_trend'][-2] == {'month': '2026-05', 'label': 'May', 'amount_cad': 380.0}
+
+
+def test_compute_monthly_highlights_handles_zero_and_negative_variable_month():
+    expenses_by_month = {
+        '2026-06': [CadExpense(100.0, 'Gift', 'Credit', datetime(2026, 6, 5, tzinfo=timezone.utc), None, None, False)],
+        '2025-06': [CadExpense(50.0, 'Groceries', 'Debit', datetime(2025, 6, 5, tzinfo=timezone.utc), None, None, False)],
+    }
+    res = compute_monthly_highlights('2026-06', expenses_by_month)
+    assert res['variable_spending_cad'] == -100.0
+    assert res['expense_to_salary_ratio_pct'] is None
+    assert res['top_non_fixed_category'] is None
+    assert res['has_yoy_data'] is True

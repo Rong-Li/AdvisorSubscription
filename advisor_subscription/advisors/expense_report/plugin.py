@@ -9,22 +9,37 @@ from zoneinfo import ZoneInfo
 from advisor_subscription.advisors.expense_report.calculators import (
     audit_logging_and_hygiene,
     compute_annual_savings_goal,
+    compute_monthly_highlights,
     compute_monthly_overview,
+    compute_period_summary,
     compute_quarterly_reconciliation,
 )
-from advisor_subscription.advisors.expense_report.dates import _parse_month, month_utc_bounds, previous_completed_month
-from advisor_subscription.advisors.expense_report.mongo_ro import ReadOnlyMongoStore
+from advisor_subscription.advisors.expense_report.dates import (
+    _parse_month,
+    month_utc_bounds,
+    previous_completed_month,
+    same_month_last_year,
+    trailing_month_keys,
+)
+from advisor_subscription.advisors.expense_report.inflation import fetch_canada_annual_cpi_pct
+from advisor_subscription.advisors.expense_report.mongo_ro import CadExpense, ReadOnlyMongoStore
+from advisor_subscription.advisors.expense_report.narrative import (
+    MidYearNarrative,
+    MonthlyNarrative,
+    YearEndNarrative,
+    parse_mid_year_narrative,
+    parse_monthly_narrative,
+    parse_year_end_narrative,
+)
 from advisor_subscription.advisors.expense_report.templates import (
     build_expenses_csv_attachment,
-    build_fallback_period_review_markdown,
-    build_fallback_report_markdown,
-    build_period_review_subject,
     build_quarter_reminder_email,
-    build_report_subject,
+    render_mid_year_review_email,
+    render_monthly_briefing_email,
+    render_year_end_review_email,
 )
 from advisor_subscription.advisors.expense_report.tools import build_expense_report_tools
 from advisor_subscription.core.config import AdvisorSettings
-from advisor_subscription.core.email import render_markdown_email
 from advisor_subscription.core.plugin import EmailAttachment, EmailPayload, RuntimeContext
 from advisor_subscription.core.runner import SkillRunner, load_skill_markdown
 
@@ -47,43 +62,29 @@ def determine_report_modes(target_month: str) -> list[str]:
     return modes
 
 
-def _build_period_csv_attachments(
-    store: ReadOnlyMongoStore,
-    target_month: str,
-    tz_name: str,
-) -> tuple[EmailAttachment, ...]:
-    """Deterministically build H1 (-06) or Full-Year (-12) CSV attachments without touching the LLM."""
-    year, month_num = _parse_month(target_month)
-    if month_num == 6:
-        filename = f'expenses-{year:04d}-H1.csv'
-    elif month_num == 12:
-        filename = f'expenses-{year:04d}-full-year.csv'
-    else:
-        return ()
-
-    start_utc, _ = month_utc_bounds(f'{year:04d}-01', tz_name)
-    _, end_utc = month_utc_bounds(target_month, tz_name)
-    expenses = store.fetch_cad_expenses(start_utc, end_utc)
-    return (build_expenses_csv_attachment(expenses, filename=filename, tz_name=tz_name),)
-
-
-def _build_fallback_markdown(
+def _build_monthly_context(
     store: ReadOnlyMongoStore,
     target_month: str,
     modes: list[str],
     settings: AdvisorSettings,
     ctx: RuntimeContext,
-) -> str:
-    """Compute deterministic fallback report Markdown without invoking any LLM."""
+) -> tuple[dict, dict, dict, dict | None]:
+    """Deterministically compute overview, highlights, hygiene audit, and optional reconciliation."""
     tz_name = settings.timezone
-    year, _ = _parse_month(target_month)
     start_utc, end_utc = month_utc_bounds(target_month, tz_name)
-    month_expenses = store.fetch_cad_expenses(start_utc, end_utc)
+    keys = [target_month, *trailing_month_keys(target_month, 6), same_month_last_year(target_month)]
+    expenses_by_month: dict[str, list[CadExpense]] = {}
+    for key in dict.fromkeys(keys):
+        k_start, k_end = month_utc_bounds(key, tz_name)
+        expenses_by_month[key] = store.fetch_cad_expenses(k_start, k_end)
+
+    month_expenses = expenses_by_month[target_month]
     schedules = store.fetch_active_cad_schedules(start_utc, end_utc)
     cash = store.fetch_cash_status()
     as_of_date = ctx.now_utc.astimezone(ZoneInfo(tz_name)).date()
 
     overview = compute_monthly_overview(target_month, month_expenses)
+    highlights = compute_monthly_highlights(target_month, expenses_by_month)
     hygiene = audit_logging_and_hygiene(
         month=target_month,
         month_expenses=month_expenses,
@@ -94,69 +95,86 @@ def _build_fallback_markdown(
     )
 
     reconciliation: dict | None = None
-    goal: dict | None = None
-    if 'quarterly_reconciliation' in modes or 'half_year_goal' in modes or 'year_end_goal' in modes:
+    if 'quarterly_reconciliation' in modes:
         balances = store.fetch_balances()
-        if 'quarterly_reconciliation' in modes:
-            reconciliation = compute_quarterly_reconciliation(
-                quarter_end_month=target_month,
-                balances=balances,
-                fetch_expenses_fn=store.fetch_cad_expenses,
-                tz_name=tz_name,
-            )
-        if 'half_year_goal' in modes or 'year_end_goal' in modes:
-            ytd_start_utc, _ = month_utc_bounds(f'{year:04d}-01', tz_name)
-            ytd_expenses = store.fetch_cad_expenses(ytd_start_utc, end_utc)
-            goal = compute_annual_savings_goal(
-                as_of_month=target_month,
-                ytd_expenses=ytd_expenses,
-                balances=balances,
-                annual_goal_cad=settings.annual_savings_goal_cad,
-                tz_name=tz_name,
-            )
-
-    return build_fallback_report_markdown(target_month, overview, hygiene, reconciliation, goal)
+        reconciliation = compute_quarterly_reconciliation(
+            quarter_end_month=target_month,
+            balances=balances,
+            fetch_expenses_fn=store.fetch_cad_expenses,
+            tz_name=tz_name,
+        )
+    return overview, highlights, hygiene, reconciliation
 
 
-def _build_user_prompt(target_month: str, modes: list[str], settings: AdvisorSettings) -> str:
-    """Build a concise user prompt containing only non-sensitive run parameters."""
-    modes_label = ', '.join(modes)
+def _build_user_prompt(target_month: str, modes: list[str], settings: AdvisorSettings, highlights: dict) -> str:
+    """Build a concise user prompt requesting strict MonthlyNarrative JSON in Simplified Chinese."""
+    top_cat = highlights.get('top_non_fixed_category')
+    top_cat_hint = top_cat['category'] if top_cat else 'None'
+    standout_cats = ', '.join(row['category'] for row in (highlights.get('standout_categories') or [])) or 'None'
     return (
-        f'Generate the CAD financial briefing for target month {target_month}.\n'
-        f'Active report modes: {modes_label}.\n'
-        f'Timezone: {settings.timezone}.\n'
-        f'Expected minimum monthly Salary entries: {settings.expected_min_monthly_paychecks}.\n'
-        f'Annual savings goal (CAD): {settings.annual_savings_goal_cad:.2f}.\n'
-        'Call the relevant tools first, cite only exact tool values, and format the final response as clean Markdown.'
+        f'请生成 {target_month} 的月度财务简报 JSON（模式一）。\n'
+        f'激活模式: {", ".join(modes)}。\n'
+        f'时区: {settings.timezone}。\n'
+        f'最高非固定支出分类（不含 Investment/Housing）: {top_cat_hint}。\n'
+        f'显著波动分类: {standout_cats}。\n'
+        '请先调用相关工具（包括按需调用 query_month_transactions 核查原因与疑似记账错误），'
+        '然后严格只返回一个符合 MonthlyNarrative 结构的简体中文 JSON 对象，保留英文分类/商户/描述。'
     )
 
 
-def _build_period_review_prompt(target_month: str, modes: list[str], settings: AdvisorSettings) -> str:
-    """Build a concise user prompt for the standalone Half-Year (-06) or Year-End (-12) review email."""
-    label = 'Half-Year (H1)' if 'half_year_goal' in modes else 'Year-End'
+def _build_period_review_prompt(
+    target_month: str,
+    modes: list[str],
+    settings: AdvisorSettings,
+    summary: dict,
+    annual_cpi_pct: float | None,
+) -> str:
+    """Build a concise Simplified Chinese JSON prompt for Mid-Year (-06) or Year-End (-12) reviews."""
+    is_h1 = 'half_year_goal' in modes
+    top_cats = ', '.join(f'{r["category"]} (${r["net_cad"]:,.0f})' for r in (summary.get('top_categories') or [])[:5]) or 'None'
+    yoy_note = '去年同期有数据（has_yoy_data=true）' if summary.get('has_yoy_data') else '首个完整周期（无去年同比数据）'
+    cpi_note = f'加拿大当年平均 CPI 通胀率约 {annual_cpi_pct:.2f}%。' if annual_cpi_pct is not None else ''
+    if is_h1:
+        return (
+            f'请生成截至 {target_month} 的独立半年（H1）回顾 JSON（模式二 A）。\n'
+            f'年度储蓄目标 (CAD): {settings.annual_savings_goal_cad:.2f}。\n'
+            f'上半年生活总支出（不含房贷与投资）: ${summary["variable_spending_cad"]:,.2f}，净投资: ${summary["net_investment_cad"]:,.2f}。\n'
+            f'Top 消费分类: {top_cats}。{yoy_note}。\n'
+            '请先调用 get_annual_savings_goal_progress，然后严格只返回一个符合 MidYearNarrative 结构的简体中文 JSON 对象，保留英文分类/商户/描述。'
+        )
+    sup = summary.get('superlatives') or {}
+    h12 = summary.get('h1_vs_h2') or {}
+    monthly_hints = ', '.join(f'{m["month"]}=${m["variable_cad"]:,.0f}' for m in (summary.get('monthly_breakdown') or []) if m['variable_cad'] > 0)
     return (
-        f'Generate the standalone {label} CAD savings goal review for as-of month {target_month}.\n'
-        f'Active report modes: {", ".join(modes)}.\n'
-        f'Timezone: {settings.timezone}.\n'
-        f'Annual savings goal (CAD): {settings.annual_savings_goal_cad:.2f}.\n'
-        'Call get_annual_savings_goal_progress first (and optionally get_monthly_overview / query_month_transactions for context). '
-        'Focus strictly on YTD progress toward the annual savings goal, core savings vs. windfalls, run-rate coaching, and key takeaways. '
-        'Do not repeat the full monthly spending breakdown or quarterly reconciliation tables, as those are sent in a separate email. '
-        'Cite only exact tool values and format the final response as clean Markdown.'
+        f'请生成截至 {target_month} 的独立年度回顾 JSON（模式二 B）。\n'
+        f'年度储蓄目标 (CAD): {settings.annual_savings_goal_cad:.2f}。\n'
+        f'全年生活总支出（不含房贷与投资）: ${summary["variable_spending_cad"]:,.2f}，净投资: ${summary["net_investment_cad"]:,.2f}。\n'
+        f'月均生活支出: ${summary["monthly_avg_variable_cad"]:,.2f}，月度中位数: ${summary.get("monthly_median_variable_cad", 0.0):,.2f}。\n'
+        f'各月生活支出: {monthly_hints or "None"}。\n'
+        f'H1 vs H2 生活支出: ${h12.get("h1_variable_cad", 0.0):,.2f} vs ${h12.get("h2_variable_cad", 0.0):,.2f}。\n'
+        f'Top 消费分类: {top_cats}。{yoy_note}。{cpi_note}\n'
+        f'最低/最高月份提示（供核查原因）: {sup.get("lightest_month")} / {sup.get("heaviest_month")}。\n'
+        '请先调用 get_annual_savings_goal_progress，并对 1–2 个异常偏低或偏高的月份调用 get_monthly_overview / query_month_transactions，'
+        '查明具体分类金额、Credit 退款/AA 分账及笔数变化，再严格只返回一个符合 YearEndNarrative 结构的简体中文 JSON 对象（保留英文分类/商户/描述）。'
     )
 
 
-def _build_fallback_goal_markdown(
+def _build_period_context(
     store: ReadOnlyMongoStore,
     target_month: str,
     settings: AdvisorSettings,
-) -> str:
-    """Compute deterministic fallback Markdown for the standalone Half-Year or Year-End review email."""
+) -> tuple[dict, dict, tuple[EmailAttachment, ...]]:
+    """Deterministically compute YTD goal, period summary (with prior-year YoY), and CSV attachment."""
     tz_name = settings.timezone
-    year, _ = _parse_month(target_month)
+    year, month_num = _parse_month(target_month)
     ytd_start_utc, _ = month_utc_bounds(f'{year:04d}-01', tz_name)
-    _, end_utc = month_utc_bounds(target_month, tz_name)
-    ytd_expenses = store.fetch_cad_expenses(ytd_start_utc, end_utc)
+    _, ytd_end_utc = month_utc_bounds(target_month, tz_name)
+    ytd_expenses = store.fetch_cad_expenses(ytd_start_utc, ytd_end_utc)
+
+    prior_start_utc, _ = month_utc_bounds(f'{year - 1:04d}-01', tz_name)
+    _, prior_end_utc = month_utc_bounds(f'{year - 1:04d}-{month_num:02d}', tz_name)
+    prior_expenses = store.fetch_cad_expenses(prior_start_utc, prior_end_utc)
+
     balances = store.fetch_balances()
     goal = compute_annual_savings_goal(
         as_of_month=target_month,
@@ -165,7 +183,10 @@ def _build_fallback_goal_markdown(
         annual_goal_cad=settings.annual_savings_goal_cad,
         tz_name=tz_name,
     )
-    return build_fallback_period_review_markdown(target_month, goal)
+    summary = compute_period_summary(target_month, ytd_expenses, prior_expenses, tz_name=tz_name)
+    filename = f'expenses-{year:04d}-H1.csv' if month_num == 6 else f'expenses-{year:04d}-full-year.csv'
+    attachments = (build_expenses_csv_attachment(ytd_expenses, filename=filename, tz_name=tz_name),)
+    return goal, summary, attachments
 
 
 class ExpenseReportAdvisor:
@@ -178,9 +199,11 @@ class ExpenseReportAdvisor:
         self,
         store_factory: Callable[[AdvisorSettings], ReadOnlyMongoStore] | None = None,
         skill_path: Path | None = None,
+        cpi_fetcher: Callable[[int], float | None] | None = None,
     ) -> None:
         self._store_factory = store_factory or ReadOnlyMongoStore.from_settings
         self._skill_path = skill_path or _DEFAULT_SKILL_PATH
+        self._cpi_fetcher = cpi_fetcher or fetch_canada_annual_cpi_pct
 
     def execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload | list[EmailPayload]:
         """Execute either quarter_reminder (zero-LLM) or monthly_report (AI + fallback; 2 emails on -06/-12)."""
@@ -202,7 +225,9 @@ class ExpenseReportAdvisor:
 
         store = self._store_factory(settings)
         degraded = False
+        narrative: MonthlyNarrative | None = None
         try:
+            overview, highlights, hygiene, reconciliation = _build_monthly_context(store, target_month, monthly_modes, settings, ctx)
             skill_markdown = load_skill_markdown(self._skill_path)
             try:
                 if ctx.llm is None:
@@ -214,8 +239,9 @@ class ExpenseReportAdvisor:
                     expected_min_monthly_paychecks=settings.expected_min_monthly_paychecks,
                     as_of_date=as_of_date,
                 )
-                user_prompt = _build_user_prompt(target_month, monthly_modes, settings)
-                markdown_body = SkillRunner(ctx.llm).run(skill_markdown, user_prompt, tools)
+                user_prompt = _build_user_prompt(target_month, monthly_modes, settings, highlights)
+                raw_response = SkillRunner(ctx.llm).run(skill_markdown, user_prompt, tools)
+                narrative = parse_monthly_narrative(raw_response)
             except Exception as exc:
                 degraded = True
                 status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
@@ -226,16 +252,27 @@ class ExpenseReportAdvisor:
                     type(exc).__name__,
                     status_code,
                 )
-                markdown_body = _build_fallback_markdown(store, target_month, monthly_modes, settings, ctx)
 
-            subject = build_report_subject(target_month, monthly_modes, degraded=degraded)
-            title = f'HomeApp Financial Briefing — {target_month}'
-            monthly_email = render_markdown_email(subject=subject, title=title, markdown_body=markdown_body)
+            monthly_email = render_monthly_briefing_email(
+                target_month=target_month,
+                overview=overview,
+                highlights=highlights,
+                hygiene=hygiene,
+                reconciliation=reconciliation,
+                narrative=narrative,
+                degraded=degraded,
+            )
 
             if not period_modes:
                 return monthly_email
 
+            goal, period_summary, attachments = _build_period_context(store, target_month, settings)
+            year, month_num = _parse_month(target_month)
+            annual_cpi_pct: float | None = self._cpi_fetcher(year) if (month_num == 12 and period_summary.get('has_yoy_data')) else None
+
             review_degraded = False
+            mid_narrative: MidYearNarrative | None = None
+            year_narrative: YearEndNarrative | None = None
             try:
                 if ctx.llm is None:
                     raise RuntimeError('LLM provider is not configured')
@@ -246,8 +283,12 @@ class ExpenseReportAdvisor:
                     expected_min_monthly_paychecks=settings.expected_min_monthly_paychecks,
                     as_of_date=as_of_date,
                 )
-                review_prompt = _build_period_review_prompt(target_month, period_modes, settings)
-                review_markdown = SkillRunner(ctx.llm).run(skill_markdown, review_prompt, review_tools)
+                review_prompt = _build_period_review_prompt(target_month, period_modes, settings, period_summary, annual_cpi_pct)
+                raw_review = SkillRunner(ctx.llm).run(skill_markdown, review_prompt, review_tools)
+                if month_num == 6:
+                    mid_narrative = parse_mid_year_narrative(raw_review)
+                else:
+                    year_narrative = parse_year_end_narrative(raw_review)
             except Exception as exc:
                 review_degraded = True
                 status_code = getattr(getattr(exc, 'response', None), 'status_code', None)
@@ -258,18 +299,26 @@ class ExpenseReportAdvisor:
                     type(exc).__name__,
                     status_code,
                 )
-                review_markdown = _build_fallback_goal_markdown(store, target_month, settings)
 
-            attachments = _build_period_csv_attachments(store, target_month, settings.timezone)
-            review_subject = build_period_review_subject(target_month, degraded=review_degraded)
-            year, month_num = _parse_month(target_month)
-            review_title = f'HomeApp Half-Year Review — {year} H1' if month_num == 6 else f'HomeApp Year-End Review — {year}'
-            review_email = render_markdown_email(
-                subject=review_subject,
-                title=review_title,
-                markdown_body=review_markdown,
-                attachments=attachments,
-            )
+            if month_num == 6:
+                review_email = render_mid_year_review_email(
+                    target_month=target_month,
+                    goal=goal,
+                    summary=period_summary,
+                    narrative=mid_narrative,
+                    attachments=attachments,
+                    degraded=review_degraded,
+                )
+            else:
+                review_email = render_year_end_review_email(
+                    target_month=target_month,
+                    goal=goal,
+                    summary=period_summary,
+                    annual_cpi_pct=annual_cpi_pct,
+                    narrative=year_narrative,
+                    attachments=attachments,
+                    degraded=review_degraded,
+                )
             return [monthly_email, review_email]
         finally:
             close_fn = getattr(store, 'close', None)

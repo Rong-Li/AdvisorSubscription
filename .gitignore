@@ -19,6 +19,7 @@ htmlcov/
 # Environment & local preview outputs
 .env
 .env.*
+out/
 preview_output/
 
 # IDE

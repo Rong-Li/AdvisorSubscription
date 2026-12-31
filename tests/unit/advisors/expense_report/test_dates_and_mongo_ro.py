@@ -98,7 +98,7 @@ def test_fetch_cad_expenses_normalizes_naive_datetimes_and_handles_missing_cash_
     assert len(rows) == 1
     assert rows[0].created_at == datetime(2026, 3, 15, 18, 0, 0, tzinfo=timezone.utc)
     assert rows[0].recurring_payment is False
-    assert not hasattr(rows[0], 'postal_code')
+    assert not hasattr(rows[0], '_id')
     assert not hasattr(rows[0], 'receipt_id')
     assert cash.balance == 0.0
     assert cash.last_updated_date is None

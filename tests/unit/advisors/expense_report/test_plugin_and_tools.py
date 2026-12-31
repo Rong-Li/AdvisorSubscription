@@ -85,15 +85,16 @@ def test_monthly_report_attaches_h1_csv_and_falls_back_cleanly_on_llm_error(capl
         def append_tool_results(self, m, r, res):
             return m
 
-    advisor = ExpenseReportAdvisor(store_factory=lambda _: _mock_store())
+    advisor = ExpenseReportAdvisor(store_factory=lambda _: _mock_store(), cpi_fetcher=lambda _: None)
     emails = advisor.execute('monthly_report', {'target_month': '2026-06'}, _ctx(llm=_FailingLLM()))
     assert isinstance(emails, list) and len(emails) == 2
     monthly_email, review_email = emails
-    assert 'AI analysis temporarily unavailable' in monthly_email.text_body
+    assert 'AI 摘要暂不可用' in monthly_email.html_body
     assert monthly_email.attachments == ()
-    assert 'Q2 Reconciliation' in monthly_email.subject
-    assert 'AI analysis temporarily unavailable' in review_email.text_body
-    assert 'Half-Year Review' in review_email.subject
+    assert monthly_email.subject.startswith('Q2 季度对账')
+    assert '[基础汇总]' in monthly_email.subject
+    assert 'AI 摘要暂不可用' in review_email.html_body
+    assert '半年财务回顾' in review_email.subject
     assert [a.filename for a in review_email.attachments] == ['expenses-2026-H1.csv']
     assert any(rec.levelname == 'ERROR' for rec in caplog.records)
     log_text = '\n'.join(rec.getMessage() for rec in caplog.records)
@@ -101,40 +102,75 @@ def test_monthly_report_attaches_h1_csv_and_falls_back_cleanly_on_llm_error(capl
     assert '3000' not in log_text
     assert '25000' not in log_text
 
+    class _BadJsonLLM:
+        def start_conversation(self, s, u):
+            return []
+
+        def generate(self, m, t, temperature=0.2):
+            return LLMResponse('not valid json', [], {})
+
+        def append_tool_results(self, m, r, res):
+            return m
+
+    bad_json_email = advisor.execute('monthly_report', {'target_month': '2026-02'}, _ctx(llm=_BadJsonLLM()))
+    assert '[基础汇总]' in bad_json_email.subject
+    assert 'AI 摘要暂不可用' in bad_json_email.html_body
+
     class _OkLLM:
         def start_conversation(self, s, u):
             return []
 
         def generate(self, m, t, temperature=0.2):
-            return LLMResponse('# June Report', [], {})
+            return LLMResponse(
+                '{"headline":"二月支出整体稳健。","top_expense_story":"Groceries 为主。","core_vs_oneoffs":"日常消费平稳。"}',
+                [],
+                {},
+            )
 
         def append_tool_results(self, m, r, res):
             return m
 
     ok_email = advisor.execute('monthly_report', {'target_month': '2026-02'}, _ctx(llm=_OkLLM()))
     assert ok_email.attachments == ()
-    assert ok_email.text_body == '# June Report'
+    assert ok_email.subject == 'HomeApp 月度财务简报 — 2026年2月'
+    assert '二月支出整体稳健。' in ok_email.html_body
 
 
 def test_monthly_report_attaches_full_year_csv_for_december():
     class _OkLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
         def start_conversation(self, s, u):
             return []
 
         def generate(self, m, t, temperature=0.2):
-            return LLMResponse('# Year-End Report', [], {})
+            self.calls += 1
+            if self.calls == 1:
+                return LLMResponse(
+                    '{"headline":"十二月支出受控。","top_expense_story":"Groceries 为主。","core_vs_oneoffs":"无明显爬升。"}',
+                    [],
+                    {},
+                )
+            return LLMResponse(
+                '{"headline":"全年达成目标。","yoy_attribution":"稳健投资。","surprises":["外食克制"],"next_year_suggestions":["继续定投"]}',
+                [],
+                {},
+            )
 
         def append_tool_results(self, m, r, res):
             return m
 
-    advisor = ExpenseReportAdvisor(store_factory=lambda _: _mock_store())
+    advisor = ExpenseReportAdvisor(store_factory=lambda _: _mock_store(), cpi_fetcher=lambda _: 2.3)
     emails = advisor.execute('monthly_report', {'target_month': '2026-12'}, _ctx(llm=_OkLLM()))
     assert isinstance(emails, list) and len(emails) == 2
     monthly_email, review_email = emails
     assert monthly_email.attachments == ()
-    assert 'Q4 Reconciliation' in monthly_email.subject
+    assert monthly_email.subject.startswith('Q4 季度对账')
     assert [a.filename for a in review_email.attachments] == ['expenses-2026-full-year.csv']
-    assert 'Year-End Review' in review_email.subject
+    assert '年度财务回顾' in review_email.subject
+    assert '基础汇总' not in review_email.subject
+    assert '全年达成目标。' in review_email.html_body
 
 
 def test_monthly_report_rejects_unknown_job():
@@ -193,7 +229,7 @@ def test_build_expense_report_tools_schemas_and_pii_stripping():
 def test_build_default_registry_dispatches_expense_report():
     registry = build_default_registry(store_factory=lambda _: _mock_store())
     email = registry.dispatch('expense_report', 'quarter_reminder', {}, _ctx(llm=None))
-    assert 'Reminder:' in email.subject
+    assert '提醒：' in email.subject
 
 
 def test_expense_report_module_has_zero_vendor_llm_imports():

@@ -16,7 +16,7 @@ CAD_CURRENCY_FILTER: dict = {'$or': [{'currency': 'CAD'}, {'currency': {'$exists
 
 @dataclass(frozen=True)
 class CadExpense:
-    """Sanitized CAD transaction record (excludes _id, receipt_id, and postal_code)."""
+    """Sanitized CAD transaction record (postal_code is strictly for deterministic CSV, never LLM tools)."""
 
     amount: float
     category: str
@@ -25,6 +25,7 @@ class CadExpense:
     merchant: str | None
     description: str | None
     recurring_payment: bool
+    postal_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,7 @@ class ReadOnlyMongoStore:
                 merchant=doc.get('merchant'),
                 description=doc.get('description'),
                 recurring_payment=bool(doc.get('recurring_payment', False)),
+                postal_code=doc.get('postal_code'),
             )
             for doc in cursor
         ]

@@ -4,7 +4,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from advisor_subscription.core.config import get_settings
+from advisor_subscription.core.config import AdvisorSettings, get_settings
 
 
 def test_settings_from_env_parses_recipients_and_defaults(monkeypatch):
@@ -15,8 +15,10 @@ def test_settings_from_env_parses_recipients_and_defaults(monkeypatch):
     monkeypatch.setenv('SMTP_APP_PASSWORD', 'abcd efgh ijkl mnop')
     monkeypatch.setenv('RECIPIENT_EMAILS', 'husband@gmail.com, wife@gmail.com ')
     monkeypatch.setenv('USE_SSM', 'false')
+    monkeypatch.delenv('LLM_PROVIDER', raising=False)
+    monkeypatch.delenv('LLM_MODEL', raising=False)
 
-    settings = get_settings()
+    settings = AdvisorSettings(_env_file=None)
     assert settings.llm_provider == 'gemini'
     assert settings.llm_model == 'gemini-4-neon'
     assert settings.llm_http_timeout_seconds == 120.0

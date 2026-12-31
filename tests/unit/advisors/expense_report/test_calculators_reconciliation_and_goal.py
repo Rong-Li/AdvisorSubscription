@@ -1,11 +1,14 @@
 from datetime import datetime, timezone
 
+import httpx
 import pytest
 
 from advisor_subscription.advisors.expense_report.calculators import (
     compute_annual_savings_goal,
+    compute_period_summary,
     compute_quarterly_reconciliation,
 )
+from advisor_subscription.advisors.expense_report.inflation import fetch_canada_annual_cpi_pct
 from advisor_subscription.advisors.expense_report.mongo_ro import BalanceSnapshot, CadExpense
 
 
@@ -132,3 +135,77 @@ def test_annual_savings_goal_year_end_fallback_and_earliest_in_year_baseline():
     assert goal['remaining_to_goal_cad'] == 0.0
     assert goal['months_remaining'] == 0
     assert goal['required_monthly_run_rate_cad'] is None
+
+
+def test_fetch_canada_annual_cpi_pct_parses_and_handles_failures():
+    ok_payload = {
+        'observations': [
+            {'d': '2026-01-01', 'STATIC_TOTALCPICHANGE': {'v': '2.1'}},
+            {'d': '2026-02-01', 'STATIC_TOTALCPICHANGE': {'v': '2.5'}},
+        ]
+    }
+    ok_client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=ok_payload)))
+    assert fetch_canada_annual_cpi_pct(2026, http_client=ok_client) == 2.3
+
+    empty_client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={'observations': []})))
+    assert fetch_canada_annual_cpi_pct(2026, http_client=empty_client) is None
+
+    err_client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(500)))
+    assert fetch_canada_annual_cpi_pct(2026, http_client=err_client) is None
+
+
+def test_compute_period_summary_h1_and_year_end_with_superlatives_and_yoy():
+    cur_expenses = [
+        CadExpense(2000.0, 'Housing', 'Debit', datetime(2026, 2, 1, 15, 0, tzinfo=timezone.utc), None, None, True),
+        CadExpense(3000.0, 'Investment', 'Debit', datetime(2026, 2, 5, 15, 0, tzinfo=timezone.utc), None, None, False),
+        CadExpense(400.0, 'Groceries', 'Debit', datetime(2026, 2, 10, 15, 0, tzinfo=timezone.utc), None, None, False),
+        CadExpense(1500.0, 'Travel', 'Debit', datetime(2026, 8, 12, 15, 0, tzinfo=timezone.utc), None, None, False),
+        CadExpense(5000.0, 'Investment', 'Debit', datetime(2026, 9, 15, 15, 0, tzinfo=timezone.utc), None, None, False),
+    ]
+    prior_expenses = [
+        CadExpense(1000.0, 'Travel', 'Debit', datetime(2025, 8, 12, 15, 0, tzinfo=timezone.utc), None, None, False),
+    ]
+    h1_first_year = compute_period_summary('2026-06', cur_expenses[:3], [])
+    assert h1_first_year['period_type'] == 'half_year'
+    assert h1_first_year['has_yoy_data'] is False
+    assert h1_first_year['variable_spending_cad'] == 400.0
+    assert len(h1_first_year['monthly_breakdown']) == 6
+
+    ye = compute_period_summary('2026-12', cur_expenses, prior_expenses)
+    assert ye['period_type'] == 'year_end'
+    assert ye['has_yoy_data'] is True
+    assert ye['variable_spending_cad'] == 1900.0
+    assert ye['variable_yoy_delta_cad'] == 900.0
+    assert ye['h1_vs_h2'] == {
+        'h1_variable_cad': 400.0,
+        'h2_variable_cad': 1500.0,
+        'h1_investment_cad': 3000.0,
+        'h2_investment_cad': 5000.0,
+    }
+    assert ye['superlatives']['lightest_month'] == {'label': 'Feb', 'amount_cad': 400.0}
+    assert ye['superlatives']['heaviest_month'] == {'label': 'Aug', 'amount_cad': 1500.0}
+    assert ye['superlatives']['largest_single_expense']['category'] == 'Travel'
+    assert ye['superlatives']['largest_single_expense']['amount_cad'] == 1500.0
+    assert ye['superlatives']['total_transactions'] == 5
+    assert ye['monthly_median_variable_cad'] == 0.0
+
+
+def test_annual_savings_goal_counts_explicit_mortgage_prepayment_in_both_modes():
+    jan1 = BalanceSnapshot(30000.0, datetime(2026, 1, 1, 14, 0, tzinfo=timezone.utc), 'Jan 1')
+    dec31 = BalanceSnapshot(0.0, datetime(2026, 12, 31, 20, 0, tzinfo=timezone.utc), 'Dec 31')
+    ytd = [
+        CadExpense(100000.0, 'Salary', 'Credit', datetime(2026, 6, 1, tzinfo=timezone.utc), None, None, False),
+        CadExpense(3000.0, 'Housing', 'Debit', datetime(2026, 1, 1, tzinfo=timezone.utc), None, 'Mortgage payment', True),
+        CadExpense(12000.0, 'Housing', 'Debit', datetime(2026, 1, 16, tzinfo=timezone.utc), None, 'Mortgage prepayment', False),
+        CadExpense(500.0, 'Housing', 'Debit', datetime(2026, 3, 15, tzinfo=timezone.utc), None, 'Property Tax', False),
+        CadExpense(65000.0, 'Investment', 'Debit', datetime(2026, 8, 1, tzinfo=timezone.utc), None, None, False),
+    ]
+    reconciled = compute_annual_savings_goal('2026-12', ytd, [jan1, dec31], annual_goal_cad=50000.0)
+    assert reconciled['used_transaction_fallback'] is False
+    assert reconciled['ytd_mortgage_prepayment_cad'] == 12000.0
+    assert reconciled['ytd_total_saved_cad'] == 47000.0  # (0 - 30000) + 65000 + 12000
+
+    fallback = compute_annual_savings_goal('2026-12', ytd, [jan1], annual_goal_cad=50000.0)
+    assert fallback['used_transaction_fallback'] is True
+    assert fallback['ytd_mortgage_prepayment_cad'] == 12000.0
+    assert fallback['ytd_total_saved_cad'] == 96500.0  # 100000 - 15500 + 12000
