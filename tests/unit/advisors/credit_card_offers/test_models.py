@@ -111,3 +111,45 @@ def test_parse_report_filters_blank_cards_and_non_card_entries_before_slicing():
     }
     with pytest.raises(ValueError, match='credit_card_deals'):
         parse_credit_card_deals_report(json.dumps(only_blank_cards, ensure_ascii=False))
+
+
+def test_parse_report_excludes_scotiabank_and_tangerine_and_normalizes_watchlist():
+    scotia_card = {
+        **_make_card(1),
+        'card_name': 'Scotiabank Passport Visa Infinite',
+        'issuer': 'Scotiabank',
+    }
+    tangerine_card = {
+        **_make_card(2),
+        'card_name': 'Tangerine World Mastercard',
+        'issuer': 'Tangerine',
+    }
+    kept_card = _make_card(3)
+    payload = {
+        'month': '2027-01',
+        'executive_summary': '排除 Scotiabank 测试',
+        'watchlist_alerts': [
+            {
+                'card_name': '  CIBC Aventura Visa Infinite  ',
+                'is_elevated': True,
+                'current_offer': '  60,000 Aventura points + FYF  ',
+                'historical_context': '  高于 45k 常规水平  ',
+                'verdict': '  值得入手  ',
+            },
+            {
+                'card_name': '   ',
+                'is_elevated': True,
+                'current_offer': 'blank',
+            },
+        ],
+        'credit_card_deals': [scotia_card, tangerine_card, kept_card],
+        'bonus_non_card_deals': [],
+    }
+    report = parse_credit_card_deals_report(json.dumps(payload, ensure_ascii=False))
+    assert len(report.credit_card_deals) == 1
+    assert report.credit_card_deals[0].rank == 1
+    assert report.credit_card_deals[0].card_name == 'Sample Card 3'
+    assert len(report.watchlist_alerts) == 1
+    assert report.watchlist_alerts[0].card_name == 'CIBC Aventura Visa Infinite'
+    assert report.watchlist_alerts[0].is_elevated is True
+    assert report.watchlist_alerts[0].current_offer == '60,000 Aventura points + FYF'

@@ -4,6 +4,7 @@ from advisor_subscription.advisors.credit_card_offers.models import (
     BonusNonCardDeal,
     CreditCardDeal,
     CreditCardDealsReport,
+    WatchlistAlert,
 )
 from advisor_subscription.advisors.credit_card_offers.templates import render_monthly_deals_email
 from advisor_subscription.core.runner import load_skill_markdown
@@ -123,6 +124,45 @@ def test_render_email_escapes_html_and_drops_unsafe_urls():
     assert '<img src=x onerror=alert(1)>' not in payload.html_body
 
 
+def test_render_email_shows_watchlist_banner_only_when_elevated():
+    elevated_report = _sample_report(non_card_deals=[]).model_copy(
+        update={
+            'watchlist_alerts': [
+                WatchlistAlert(
+                    card_name='CIBC Aventura Visa Infinite',
+                    is_elevated=True,
+                    current_offer='60,000 Aventura points + FYF',
+                    historical_context='高于常规 45,000 分',
+                    verdict='历史高点，建议关注',
+                )
+            ]
+        }
+    )
+    elevated_payload = render_monthly_deals_email(elevated_report)
+    assert '长期关注卡片提醒（高于历史常规）' in elevated_payload.html_body
+    assert 'CIBC Aventura Visa Infinite' in elevated_payload.html_body
+    assert '60,000 Aventura points + FYF' in elevated_payload.html_body
+    assert '【长期关注卡片提醒（高于历史常规）】' in elevated_payload.text_body
+    assert 'CIBC Aventura Visa Infinite' in elevated_payload.text_body
+
+    normal_report = _sample_report(non_card_deals=[]).model_copy(
+        update={
+            'watchlist_alerts': [
+                WatchlistAlert(
+                    card_name='CIBC Aventura Visa Infinite',
+                    is_elevated=False,
+                    current_offer='45,000 Aventura points + FYF',
+                    historical_context='常规水平',
+                    verdict='继续观望',
+                )
+            ]
+        }
+    )
+    normal_payload = render_monthly_deals_email(normal_report)
+    assert '长期关注卡片提醒' not in normal_payload.html_body
+    assert '长期关注卡片提醒' not in normal_payload.text_body
+
+
 def test_skill_markdown_loads_cleanly_and_contains_required_rules():
     skill_path = Path('advisor_subscription/advisors/credit_card_offers/SKILL.md')
     content = load_skill_markdown(skill_path)
@@ -134,8 +174,11 @@ def test_skill_markdown_loads_cleanly_and_contains_required_rules():
         'creditcardgenius.ca',
         'rewardscanada.ca',
         'forums.redflagdeals.com',
+        'Scotiabank',
+        'CIBC Aventura Visa Infinite',
+        'watchlist_alerts',
         'Top 3',
-        '6 张',
+        '3–6 张',
         'direct deposit',
         'bonus_non_card_deals',
         'credit_card_deals',

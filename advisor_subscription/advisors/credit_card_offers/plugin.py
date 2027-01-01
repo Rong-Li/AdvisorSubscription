@@ -1,4 +1,4 @@
-"""CreditCardOffersAdvisor plugin orchestrating Tavily web tools, SkillRunner, and email rendering."""
+"""CreditCardOffersAdvisor plugin orchestrating Tavily web tools, 2-agent debate, and email rendering."""
 
 import logging
 import re
@@ -7,13 +7,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from advisor_subscription.advisors.credit_card_offers.debate import run_two_agent_debate
 from advisor_subscription.advisors.credit_card_offers.models import parse_credit_card_deals_report
 from advisor_subscription.advisors.credit_card_offers.tavily import TavilyClient
 from advisor_subscription.advisors.credit_card_offers.templates import render_monthly_deals_email
 from advisor_subscription.advisors.credit_card_offers.tools import build_credit_card_offers_tools
 from advisor_subscription.core.config import AdvisorSettings
 from advisor_subscription.core.plugin import EmailPayload, RuntimeContext
-from advisor_subscription.core.runner import SkillRunner, load_skill_markdown
+from advisor_subscription.core.runner import load_skill_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -38,17 +39,6 @@ def _resolve_target_month(payload: dict[str, Any], ctx: RuntimeContext) -> str:
     return ctx.now_utc.astimezone(ZoneInfo(ctx.settings.timezone)).strftime('%Y-%m')
 
 
-def _build_user_prompt(target_month: str, tz_name: str) -> str:
-    return (
-        f'请调研并生成 {target_month}（时区: {tz_name}）的加拿大信用卡开卡奖励与返现月度排行榜 JSON。\n'
-        '请按 SKILL.md 流程批量使用 web_search 和 extract_page 核验当月最新 offer 与第三方现金返现'
-        '（Great Canadian Rebates、Frugal Flyer FlyerFunds、CreditCardGenius GeniusCash、Prince of Travel、Rewards Canada）。\n'
-        f'最终严格只返回一个合法的 JSON 对象，其中 "month" 为 "{target_month}"，'
-        'credit_card_deals 严格只含 6 张信用卡（Top 3 + 3 张次优，按 rank 1–6 排序，点评精炼扼要），'
-        '另可最多用 1 次搜索补充加拿大零售/金融非信用卡神单（严禁包含需要 direct deposit 的优惠），最多 3 条放入 bonus_non_card_deals（没有则返回 []）。'
-    )
-
-
 class CreditCardOffersAdvisor:
     """AdvisorPlugin generating monthly ranked Canadian credit card welcome bonus & rebate reports."""
 
@@ -64,7 +54,7 @@ class CreditCardOffersAdvisor:
         self._skill_path = skill_path or _DEFAULT_SKILL_PATH
 
     def execute(self, job: str, payload: dict[str, Any], ctx: RuntimeContext) -> EmailPayload:
-        """Execute monthly_deals using Tavily tools + SkillRunner; re-raise on failure after redacted logging."""
+        """Execute monthly_deals via 2-agent research + cross-critique + synthesis; re-raise on failure."""
         if job != 'monthly_deals':
             raise ValueError(f'Unsupported job {job!r} for advisor {self.name!r}')
 
@@ -76,8 +66,13 @@ class CreditCardOffersAdvisor:
             client = self._client_factory(ctx.settings)
             skill_markdown = load_skill_markdown(self._skill_path)
             tools = build_credit_card_offers_tools(client)
-            user_prompt = _build_user_prompt(target_month, ctx.settings.timezone)
-            raw_response = SkillRunner(ctx.llm).run(skill_markdown, user_prompt, tools)
+            raw_response = run_two_agent_debate(
+                llm=ctx.llm,
+                skill_markdown=skill_markdown,
+                tools=tools,
+                target_month=target_month,
+                tz_name=ctx.settings.timezone,
+            )
             report = parse_credit_card_deals_report(raw_response)
             return render_monthly_deals_email(report)
         except Exception as exc:

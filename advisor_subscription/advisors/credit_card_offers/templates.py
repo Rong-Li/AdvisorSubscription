@@ -8,6 +8,7 @@ from advisor_subscription.advisors.credit_card_offers.models import (
     CreditCardDeal,
     CreditCardDealsReport,
     HistoricalStatus,
+    WatchlistAlert,
 )
 from advisor_subscription.core.plugin import EmailPayload
 
@@ -128,6 +129,29 @@ def _render_continuation_block(cards: list[CreditCardDeal]) -> str:
     )
 
 
+def _render_watchlist_banner_html(alerts: list[WatchlistAlert]) -> str:
+    elevated = [alert for alert in alerts if alert.is_elevated and alert.card_name.strip()]
+    if not elevated:
+        return ''
+    items_html: list[str] = []
+    for alert in elevated:
+        context_part = f'（{html.escape(alert.historical_context)}）' if alert.historical_context.strip() else ''
+        verdict_part = f' — {html.escape(alert.verdict)}' if alert.verdict.strip() else ''
+        items_html.append(
+            '<li style="margin:0 0 6px 0;line-height:1.5;">'
+            f'<strong>{html.escape(alert.card_name)}</strong>：{html.escape(alert.current_offer)}'
+            f'{context_part}{verdict_part}</li>'
+        )
+    return (
+        '<div style="background-color:#fffbeb;border:1px solid #fcd34d;border-left:4px solid #d97706;'
+        'border-radius:8px;padding:12px 14px;margin:0 0 16px 0;font-size:13px;color:#78350f;">'
+        '<div style="font-size:13px;font-weight:700;color:#92400e;margin-bottom:6px;">'
+        '长期关注卡片提醒（高于历史常规）</div>'
+        f'<ul style="margin:0;padding-left:18px;font-size:13px;color:#78350f;">{"".join(items_html)}</ul>'
+        '</div>'
+    )
+
+
 def _render_non_card_footer_html(items: list[BonusNonCardDeal]) -> str:
     if not items:
         return ''
@@ -173,9 +197,15 @@ def _render_plain_text(report: CreditCardDealsReport, month_label: str) -> str:
         f'加拿大信用卡开卡奖励月报 ({month_label})',
         '=' * 40,
         report.executive_summary,
-        '',
-        '【本月 Top 3 必看推荐】',
     ]
+    elevated_watchlist = [alert for alert in report.watchlist_alerts if alert.is_elevated and alert.card_name.strip()]
+    if elevated_watchlist:
+        lines.extend(['', '【长期关注卡片提醒（高于历史常规）】'])
+        for alert in elevated_watchlist:
+            context_part = f'（{alert.historical_context}）' if alert.historical_context.strip() else ''
+            verdict_part = f' — {alert.verdict}' if alert.verdict.strip() else ''
+            lines.append(f'- {alert.card_name}: {alert.current_offer}{context_part}{verdict_part}')
+    lines.extend(['', '【本月 Top 3 必看推荐】'])
     for card in report.credit_card_deals[:3]:
         lines.extend(_format_plain_card(card))
 
@@ -201,6 +231,7 @@ def render_monthly_deals_email(report: CreditCardDealsReport) -> EmailPayload:
     subject = f'加拿大信用卡开卡奖励月报 ({month_label})'
     title = f'加拿大信用卡开卡奖励月报 · {month_label}'
 
+    watchlist_html = _render_watchlist_banner_html(report.watchlist_alerts)
     top_picks_html = ''.join(_render_top_pick_card(card) for card in report.credit_card_deals[:3])
     continuation_html = _render_continuation_block(report.credit_card_deals[3:])
     non_card_footer_html = _render_non_card_footer_html(report.bonus_non_card_deals)
@@ -229,6 +260,7 @@ def render_monthly_deals_email(report: CreditCardDealsReport) -> EmailPayload:
         '</td></tr>\n'
         '<tr><td style="padding:20px 24px;">\n'
         f'<p style="color:#44403c;font-size:14px;line-height:1.6;margin:0 0 16px 0;">{html.escape(report.executive_summary)}</p>\n'
+        f'{watchlist_html}\n'
         '<h2 style="color:#064e3b;font-size:15px;margin:14px 0 10px 0;padding-bottom:5px;'
         'border-bottom:1px solid #d1fae5;font-weight:700;">本月 Top 3 必看推荐</h2>\n'
         f'{top_picks_html}\n'
